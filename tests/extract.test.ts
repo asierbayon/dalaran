@@ -6,6 +6,7 @@ import { encodeChunk, Writer } from '../src/binary';
 import { tileOrigin } from '../src/coords';
 import { extractDalaran } from '../src/extract/pipeline';
 import { decodeMesh } from '../src/meshFormat';
+import { PNG } from 'pngjs';
 import { writeMpq } from '../src/parsers/mpq';
 
 const temps: string[] = [];
@@ -60,6 +61,10 @@ describe('extract pipeline', () => {
     expect(decoded.uvs[1]).toBeCloseTo(0.75);
     expect(fs.existsSync(path.join(out, 'manifest.json'))).toBe(true);
     expect(fs.existsSync(path.join(out, 'textures', 'world', 'test.png'))).toBe(true);
+    const terrain = PNG.sync.read(fs.readFileSync(path.join(out, 'textures', 'terrain', 'northrend_21_30.png')));
+    expect(terrain.data[0]).toBe(180);
+    expect(terrain.data[1]).toBe(140);
+    expect(terrain.data[2]).toBe(90);
   });
 });
 

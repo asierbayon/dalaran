@@ -21,17 +21,30 @@ export type PlacedWmo = {
   extentsMax: Vec3;
 };
 
+export type AdtLayer = {
+  textureId: number;
+  flags: number;
+  alphaOffset: number;
+  effectId: number;
+};
+
 export type MapChunk = {
   indexX: number;
   indexY: number;
   areaId: number;
   holes: number;
+  /** MCNK flags. 0x8000 means 4-bit alpha maps are already 64×64. */
+  flags: number;
   /** Header order is Z, X, Y. X/Y are the northwest corner, Z is the base height. */
   baseX: number;
   baseY: number;
   baseZ: number;
   heights: Float32Array;
+  /** First texture layer. Later layers blend through `layers` and `alpha`. */
   texture: string | null;
+  layers: AdtLayer[];
+  /** MCAL payload. Its chunk size field is ignored in favor of the header's sizeAlpha. */
+  alpha: Uint8Array;
 };
 
 export type AdtTile = {
@@ -66,6 +79,36 @@ const offsetsOf = (data: Uint8Array): number[] => {
     offsets.push(reader.u32(i));
   }
   return offsets;
+};
+
+/**
+ * Subchunks follow the 128-byte header. The MCAL size field is often wrong;
+ * the client uses sizeAlpha from the header instead.
+ */
+const readMcnkChildren = (body: Uint8Array, sizeAlpha: number): ReturnType<typeof readChunks> => {
+  const reader = new Reader(body);
+  const children: ReturnType<typeof readChunks> = [];
+  let offset = 128;
+  while (offset + 8 <= body.length) {
+    const magic = String.fromCharCode(
+      body[offset] ?? 0,
+      body[offset + 1] ?? 0,
+      body[offset + 2] ?? 0,
+      body[offset + 3] ?? 0,
+    );
+    let size = reader.u32(offset + 4);
+    if (magic === 'MCAL' && sizeAlpha > 0) {
+      size = sizeAlpha;
+    }
+    const start = offset + 8;
+    const end = start + size;
+    if (end > body.length) {
+      break;
+    }
+    children.push({ magic, data: body.subarray(start, end) });
+    offset = end;
+  }
+  return children;
 };
 
 const nameAt = (block: Uint8Array, names: string[], offsets: number[], index: number): string => {
@@ -133,16 +176,19 @@ export const parseAdt = (data: Uint8Array): AdtTile => {
       continue;
     }
     const reader = new Reader(chunk.data);
+    const flags = reader.u32(0);
     const indexX = reader.u32(4);
     const indexY = reader.u32(8);
     const areaId = reader.u32(0x34);
     const holes = reader.u16(0x3c);
+    const sizeAlpha = reader.u32(0x28);
     const baseZ = reader.f32(0x68);
     const baseX = reader.f32(0x6c);
     const baseY = reader.f32(0x70);
-    const sub = readChunks(chunk.data.subarray(128));
+    const sub = readMcnkChildren(chunk.data, sizeAlpha);
     const mcvt = chunkByMagic(sub, 'MCVT');
     const mcly = chunkByMagic(sub, 'MCLY');
+    const mcal = chunkByMagic(sub, 'MCAL');
     const heights = new Float32Array(145);
     if (mcvt) {
       const heightReader = new Reader(mcvt.data);
@@ -151,21 +197,33 @@ export const parseAdt = (data: Uint8Array): AdtTile => {
         heights[i] = heightReader.f32(i * 4);
       }
     }
-    let texture: string | null = null;
-    if (mcly && mcly.data.length >= 4) {
-      const textureId = new Reader(mcly.data).u32(0);
-      texture = textures[textureId] ?? null;
+    const layers: AdtLayer[] = [];
+    if (mcly) {
+      const layerReader = new Reader(mcly.data);
+      for (let offset = 0; offset + 16 <= mcly.data.length; offset += 16) {
+        layers.push({
+          textureId: layerReader.u32(offset),
+          flags: layerReader.u32(offset + 4),
+          alphaOffset: layerReader.u32(offset + 8),
+          effectId: layerReader.u32(offset + 12),
+        });
+      }
     }
+    const firstLayer = layers[0];
+    const texture = firstLayer ? textures[firstLayer.textureId] ?? null : null;
     mapChunks.push({
       indexX,
       indexY,
       areaId,
       holes,
+      flags,
       baseX,
       baseY,
       baseZ,
       heights,
       texture,
+      layers,
+      alpha: mcal?.data ?? new Uint8Array(),
     });
   }
   return { textures, models: modelNames, wmos: wmoNames, doodads, wmoPlacements, chunks: mapChunks };

@@ -16,12 +16,13 @@ import type { Bounds, Manifest, MaterialDef } from '../manifest';
 import { boundsAreValid, emptyBounds, expandBounds, includePoint, pointInside } from '../manifest';
 import { createMutableMesh, encodeMesh, finishMesh, pushVertex } from '../meshFormat';
 import { parseAdt, parseWdt, type PlacedWmo } from '../parsers/adt';
-import { decodeBlp, fitImage } from '../parsers/blp';
+import { decodeBlp, fitImage, type RgbaImage } from '../parsers/blp';
 import { parseM2, skinPathFor } from '../parsers/m2';
 import { MpqArchive, normalizeArchivePath, openMpqFile } from '../parsers/mpq';
 import { doodadsForSet, GROUP_ANTIPORTAL, GROUP_NO_DRAW, parseWmoGroup, parseWmoRoot, triangleCollides, wmoGroupPath } from '../parsers/wmo';
 import { encodeCollision } from '../game/collision';
 import { encodeHeightfield, meshFromChunks, type HeightChunk } from '../terrain';
+import { alphasForChunk, bakeTileAtlas } from '../terrainBlend';
 
 export type { TileWindow };
 export { defaultDalaranTiles };
@@ -274,7 +275,33 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
   log(`Client data: ${dataDir}${locale ? ` (locale ${locale})` : ''}`);
   const chain = openChain(dataDir, locale);
   const textures = new Map<string, string | null>();
+  const decodedTextures = new Map<string, RgbaImage | null>();
   let filesWritten = 0;
+  const textureImage = (archivePath: string | null): RgbaImage | null => {
+    if (!archivePath) {
+      return null;
+    }
+    const key = normalizeArchivePath(archivePath).toLowerCase();
+    if (decodedTextures.has(key)) {
+      return decodedTextures.get(key) ?? null;
+    }
+    const raw = chain.read(archivePath);
+    if (!raw) {
+      warnings.push(`Missing texture ${archivePath}`);
+      decodedTextures.set(key, null);
+      return null;
+    }
+    try {
+      const image = fitImage(decodeBlp(raw), options.textureSize);
+      decodedTextures.set(key, image);
+      return image;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'texture failed';
+      warnings.push(`${archivePath}: ${message}`);
+      decodedTextures.set(key, null);
+      return null;
+    }
+  };
   const rememberTexture = (archivePath: string | null): string | null => {
     if (!archivePath) {
       return null;
@@ -283,25 +310,16 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     if (textures.has(key)) {
       return textures.get(key) ?? null;
     }
-    const raw = chain.read(archivePath);
-    if (!raw) {
-      warnings.push(`Missing texture ${archivePath}`);
+    const image = textureImage(archivePath);
+    if (!image) {
       textures.set(key, null);
       return null;
     }
-    try {
-      const image = fitImage(decodeBlp(raw), options.textureSize);
-      const relative = assetUrl('textures', archivePath, 'png');
-      writeBytes(options.outDir, relative, encodePng(image.rgba, image.width, image.height));
-      filesWritten += 1;
-      textures.set(key, relative);
-      return relative;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'texture failed';
-      warnings.push(`${archivePath}: ${message}`);
-      textures.set(key, null);
-      return null;
-    }
+    const relative = assetUrl('textures', archivePath, 'png');
+    writeBytes(options.outDir, relative, encodePng(image.rgba, image.width, image.height));
+    filesWritten += 1;
+    textures.set(key, relative);
+    return relative;
   };
 
   const wdtBytes = chain.read(NORTHREND_WDT);
@@ -330,6 +348,19 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     }
     log(`ADT ${tileX},${tileY}`);
     const tile = parseAdt(raw);
+    const chunkPixels = Math.max(8, Math.min(64, Math.floor(options.textureSize / 16)));
+    const atlas = bakeTileAtlas(
+      tile.chunks.map((chunk) => ({
+        indexX: chunk.indexX,
+        indexY: chunk.indexY,
+        layers: chunk.layers.map((layer) => textureImage(tile.textures[layer.textureId] ?? null)),
+        alphas: alphasForChunk(chunk),
+      })),
+      chunkPixels,
+    );
+    const atlasUrl = `textures/terrain/northrend_${tileX}_${tileY}.png`;
+    writeBytes(options.outDir, atlasUrl, encodePng(atlas.rgba, atlas.width, atlas.height));
+    filesWritten += 1;
     const heightChunks: HeightChunk[] = tile.chunks.map((chunk) => {
       const origin = resolveChunkOrigin(tileX, tileY, chunk.indexX, chunk.indexY, chunk.baseX, chunk.baseY);
       return {
@@ -338,17 +369,19 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
         baseZ: chunk.baseZ,
         holes: chunk.holes,
         heights: chunk.heights,
-        texture: chunk.texture,
+        texture: atlasUrl,
+        indexX: chunk.indexX,
+        indexY: chunk.indexY,
       };
     });
-    const built = meshFromChunks(heightChunks);
-    const materials: MaterialDef[] = built.textures.map((texture) => ({
-      texture: rememberTexture(texture || null),
+    const built = meshFromChunks(heightChunks, { atlas: true });
+    const materials: MaterialDef[] = [{
+      texture: atlasUrl,
       twoSided: false,
-      blend: 'opaque' as const,
+      blend: 'opaque',
       unlit: false,
-      color: texture ? [1, 1, 1] as [number, number, number] : [0.42, 0.48, 0.36],
-    }));
+      color: [1, 1, 1],
+    }];
     const meshUrl = `terrain/northrend_${tileX}_${tileY}.dmsh`;
     const heightUrl = `terrain/northrend_${tileX}_${tileY}.dhgt`;
     writeBytes(options.outDir, meshUrl, encodeMesh(built.mesh));
