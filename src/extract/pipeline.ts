@@ -1,25 +1,30 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PNG } from 'pngjs';
+import {
+  adtArchivePath,
+  defaultDalaranTiles,
+  NORTHREND_WDT,
+  resolveChunkOrigin,
+  tilesInWindow,
+  tileWindowForBounds,
+  unionTileWindow,
+  type TileWindow,
+} from '../coords';
 import { doodadMatrix, multiplyMat4, placementMatrix, transformNormal, transformPoint, type Mat4 } from '../math';
 import type { Bounds, Manifest, MaterialDef } from '../manifest';
 import { boundsAreValid, emptyBounds, expandBounds, includePoint, pointInside } from '../manifest';
 import { createMutableMesh, encodeMesh, finishMesh, pushVertex } from '../meshFormat';
-import { parseAdt } from '../parsers/adt';
+import { parseAdt, parseWdt, type PlacedWmo } from '../parsers/adt';
 import { decodeBlp, fitImage } from '../parsers/blp';
 import { parseM2, skinPathFor } from '../parsers/m2';
 import { MpqArchive, normalizeArchivePath, openMpqFile } from '../parsers/mpq';
 import { doodadsForSet, GROUP_ANTIPORTAL, GROUP_NO_DRAW, parseWmoGroup, parseWmoRoot, triangleCollides, wmoGroupPath } from '../parsers/wmo';
 import { encodeCollision } from '../game/collision';
 import { encodeHeightfield, meshFromChunks, type HeightChunk } from '../terrain';
-import type { PlacedWmo } from '../parsers/adt';
 
-export type TileWindow = {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-};
+export type { TileWindow };
+export { defaultDalaranTiles };
 
 export type ExtractOptions = {
   client: string;
@@ -47,6 +52,58 @@ const BASE_ARCHIVES = [
 ];
 
 const CITY_WMO = 'World\\wmo\\Northrend\\Dalaran\\ND_Dalaran.wmo';
+
+/** MODF extents are the world AABB. A box that does not contain the placement origin is not that. */
+export const extentsContainOrigin = (placement: PlacedWmo, slack = 50): boolean => {
+  const [x, y, z] = placement.position;
+  const min = placement.extentsMin;
+  const max = placement.extentsMax;
+  if (min[0] > max[0] || min[1] > max[1] || min[2] > max[2]) {
+    return false;
+  }
+  if (x < min[0] - slack || x > max[0] + slack) {
+    return false;
+  }
+  if (y < min[1] - slack || y > max[1] + slack) {
+    return false;
+  }
+  if (z < min[2] - slack || z > max[2] + slack) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Doodads are kept when they sit in the transformed city mesh. MODF extents are
+ * used only when they actually contain the placement origin; a local-space box
+ * must not cull the whole city.
+ */
+export const cityCullBounds = (placements: PlacedWmo[], meshBounds: Bounds): Bounds => {
+  if (boundsAreValid(meshBounds)) {
+    return expandBounds(meshBounds, 40);
+  }
+  const fromExtents = emptyBounds();
+  let trusted = false;
+  for (const placement of placements) {
+    if (!extentsContainOrigin(placement)) {
+      continue;
+    }
+    trusted = true;
+    includePoint(fromExtents, placement.extentsMin[0], placement.extentsMin[1], placement.extentsMin[2]);
+    includePoint(fromExtents, placement.extentsMax[0], placement.extentsMax[1], placement.extentsMax[2]);
+  }
+  if (trusted && boundsAreValid(fromExtents)) {
+    return expandBounds(fromExtents, 40);
+  }
+  const aroundOrigin = emptyBounds();
+  for (const placement of placements) {
+    includePoint(aroundOrigin, placement.position[0], placement.position[1], placement.position[2]);
+  }
+  if (!boundsAreValid(aroundOrigin)) {
+    return { min: [-100, -100, -100], max: [100, 100, 500] };
+  }
+  return expandBounds(aroundOrigin, 800);
+};
 
 export const parseTileWindow = (value: string): TileWindow => {
   const parts = value.split(',');
@@ -247,61 +304,114 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     }
   };
 
-  const tiles = [];
-  for (let tileX = options.tiles.minX; tileX <= options.tiles.maxX; tileX += 1) {
-    for (let tileY = options.tiles.minY; tileY <= options.tiles.maxY; tileY += 1) {
-      const archivePath = `World\\Maps\\Northrend\\Northrend_${tileX}_${tileY}.adt`;
-      const raw = chain.read(archivePath);
-      if (!raw) {
-        continue;
-      }
-      log(`ADT ${tileX},${tileY}`);
-      const tile = parseAdt(raw);
-      const heightChunks: HeightChunk[] = tile.chunks.map((chunk) => ({
-        baseX: chunk.baseX,
-        baseY: chunk.baseY,
+  const wdtBytes = chain.read(NORTHREND_WDT);
+  const wdt = wdtBytes ? parseWdt(wdtBytes) : null;
+  const tiles: Array<{
+    tileX: number;
+    tileY: number;
+    parsed: ReturnType<typeof parseAdt>;
+    mesh: { url: string; materials: MaterialDef[]; bounds: Bounds };
+    heightfield: string;
+  }> = [];
+  const loadedTiles = new Set<string>();
+  const loadTile = (tileX: number, tileY: number): void => {
+    const key = `${tileX}_${tileY}`;
+    if (loadedTiles.has(key)) {
+      return;
+    }
+    loadedTiles.add(key);
+    if (wdt && !wdt.tiles[tileY]?.[tileX]) {
+      return;
+    }
+    const archivePath = adtArchivePath(tileX, tileY);
+    const raw = chain.read(archivePath);
+    if (!raw) {
+      return;
+    }
+    log(`ADT ${tileX},${tileY}`);
+    const tile = parseAdt(raw);
+    const heightChunks: HeightChunk[] = tile.chunks.map((chunk) => {
+      const origin = resolveChunkOrigin(tileX, tileY, chunk.indexX, chunk.indexY, chunk.baseX, chunk.baseY);
+      return {
+        baseX: origin.x,
+        baseY: origin.y,
         baseZ: chunk.baseZ,
         holes: chunk.holes,
         heights: chunk.heights,
         texture: chunk.texture,
-      }));
-      const built = meshFromChunks(heightChunks);
-      const materials: MaterialDef[] = built.textures.map((texture) => ({
-        texture: rememberTexture(texture || null),
-        twoSided: false,
-        blend: 'opaque',
-        unlit: false,
-        color: texture ? [1, 1, 1] : [0.42, 0.48, 0.36],
-      }));
-      const meshUrl = `terrain/northrend_${tileX}_${tileY}.dmsh`;
-      const heightUrl = `terrain/northrend_${tileX}_${tileY}.dhgt`;
-      writeBytes(options.outDir, meshUrl, encodeMesh(built.mesh));
-      writeBytes(options.outDir, heightUrl, encodeHeightfield(heightChunks));
-      filesWritten += 2;
-      tiles.push({
-        tileX,
-        tileY,
-        parsed: tile,
-        mesh: { url: meshUrl, materials, bounds: built.mesh.bounds },
-        heightfield: heightUrl,
-      });
-    }
+      };
+    });
+    const built = meshFromChunks(heightChunks);
+    const materials: MaterialDef[] = built.textures.map((texture) => ({
+      texture: rememberTexture(texture || null),
+      twoSided: false,
+      blend: 'opaque' as const,
+      unlit: false,
+      color: texture ? [1, 1, 1] as [number, number, number] : [0.42, 0.48, 0.36],
+    }));
+    const meshUrl = `terrain/northrend_${tileX}_${tileY}.dmsh`;
+    const heightUrl = `terrain/northrend_${tileX}_${tileY}.dhgt`;
+    writeBytes(options.outDir, meshUrl, encodeMesh(built.mesh));
+    writeBytes(options.outDir, heightUrl, encodeHeightfield(heightChunks));
+    filesWritten += 2;
+    tiles.push({
+      tileX,
+      tileY,
+      parsed: tile,
+      mesh: { url: meshUrl, materials, bounds: built.mesh.bounds },
+      heightfield: heightUrl,
+    });
+  };
+  for (const [tileX, tileY] of tilesInWindow(options.tiles, wdt)) {
+    loadTile(tileX, tileY);
   }
   if (tiles.length === 0) {
     chain.close();
+    const fallback = defaultDalaranTiles();
     throw new Error(
-      'No Northrend ADTs were found in the tile window. Check the client path and --tiles (default 19-23,28-32).',
+      `No Northrend ADTs were found in the tile window ${options.tiles.minX}-${options.tiles.maxX},${options.tiles.minY}-${options.tiles.maxY}. The derived Dalaran window is ${fallback.minX}-${fallback.maxX},${fallback.minY}-${fallback.maxY}.`,
     );
   }
 
-  const placements: PlacedWmo[] = [];
-  for (const tile of tiles) {
-    for (const placement of tile.parsed.wmoPlacements) {
-      if (!placement.path.toLowerCase().includes('dalaran')) {
-        continue;
+  const collectPlacements = (): PlacedWmo[] => {
+    const found: PlacedWmo[] = [];
+    for (const tile of tiles) {
+      for (const placement of tile.parsed.wmoPlacements) {
+        if (!placement.path.toLowerCase().includes('dalaran')) {
+          continue;
+        }
+        found.push(placement);
       }
-      placements.push(placement);
     }
+    return found;
+  };
+  let placements = collectPlacements();
+  let cover = options.tiles;
+  for (const placement of placements) {
+    if (!extentsContainOrigin(placement)) {
+      continue;
+    }
+    cover = unionTileWindow(
+      cover,
+      tileWindowForBounds(
+        placement.extentsMin[0],
+        placement.extentsMax[0],
+        placement.extentsMin[1],
+        placement.extentsMax[1],
+      ),
+    );
+  }
+  if (
+    cover.minX !== options.tiles.minX ||
+    cover.maxX !== options.tiles.maxX ||
+    cover.minY !== options.tiles.minY ||
+    cover.maxY !== options.tiles.maxY
+  ) {
+    log(`Tile window widened to ${cover.minX}-${cover.maxX},${cover.minY}-${cover.maxY} to cover the city WMO.`);
+    for (const [tileX, tileY] of tilesInWindow(cover, wdt)) {
+      loadTile(tileX, tileY);
+    }
+    placements = collectPlacements();
   }
   if (placements.length === 0 && chain.read(CITY_WMO)) {
     warnings.push(`${CITY_WMO} exists in the client but no scanned ADT places it. Widen --tiles.`);
@@ -310,15 +420,7 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     warnings.push('No Dalaran WMO placement was found in the scanned tiles.');
   }
 
-  let cityBounds = emptyBounds();
-  for (const placement of placements) {
-    includePoint(cityBounds, placement.extentsMin[0], placement.extentsMin[1], placement.extentsMin[2]);
-    includePoint(cityBounds, placement.extentsMax[0], placement.extentsMax[1], placement.extentsMax[2]);
-  }
-  if (!boundsAreValid(cityBounds)) {
-    cityBounds = { min: [-100, -100, -100], max: [100, 100, 500] };
-  }
-  const doodadBounds = expandBounds(cityBounds, 40);
+  const meshCityBounds = emptyBounds();
   const models: Manifest['models'] = {};
   const modelBounds = new Map<string, Bounds>();
 
@@ -529,6 +631,8 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
             blend: source?.blend ?? 'opaque',
             unlit: true,
             color: [1, 1, 1],
+            clampS: source?.clampS ?? false,
+            clampT: source?.clampT ?? false,
           });
         }
         const color = group.colors;
@@ -562,6 +666,10 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
       const meshUrl = `wmo/${safeName}_${placement.uniqueId}_g${groupIndex.toString().padStart(3, '0')}.dmsh`;
       const collisionUrl = `wmo/${safeName}_${placement.uniqueId}_g${groupIndex.toString().padStart(3, '0')}.dcol`;
       const finished = finishMesh(mesh);
+      if (boundsAreValid(finished.bounds)) {
+        includePoint(meshCityBounds, finished.bounds.min[0], finished.bounds.min[1], finished.bounds.min[2]);
+        includePoint(meshCityBounds, finished.bounds.max[0], finished.bounds.max[1], finished.bounds.max[2]);
+      }
       if (finished.indices.length > 0) {
         writeBytes(options.outDir, meshUrl, encodeMesh(finished));
         filesWritten += 1;
@@ -573,6 +681,7 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
         collision: collisionUrl,
       });
     }
+    const doodadBounds = cityCullBounds(placements, meshCityBounds);
     const doodads = [];
     for (const doodad of doodadsForSet(root, placement.doodadSet)) {
       if (!doodad.path) {
@@ -594,9 +703,10 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     wmos.push({ name: placement.path, groups, doodads });
   }
 
+  const mapDoodadBounds = cityCullBounds(placements, meshCityBounds);
   for (const tile of tiles) {
     for (const doodad of tile.parsed.doodads) {
-      if (!pointInside(doodadBounds, doodad.position[0], doodad.position[1], doodad.position[2])) {
+      if (!pointInside(mapDoodadBounds, doodad.position[0], doodad.position[1], doodad.position[2])) {
         continue;
       }
       const model = ensureModel(doodad.path);
@@ -616,6 +726,7 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     }
   }
 
+  const cityBounds = boundsAreValid(meshCityBounds) ? meshCityBounds : mapDoodadBounds;
   let spawn = { x: (cityBounds.min[0] + cityBounds.max[0]) / 2, y: (cityBounds.min[1] + cityBounds.max[1]) / 2, z: cityBounds.min[2] + 1, yaw: 0 };
   let best: SpawnBin | null = null;
   for (const bin of spawnBins.values()) {

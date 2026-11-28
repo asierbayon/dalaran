@@ -1,14 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { encodeChunk, Writer } from '../src/binary';
-import { tileIndex, tileOrigin, vertexWorld } from '../src/coords';
-import { placementMatrix, transformPoint } from '../src/math';
+import {
+  adtArchivePath,
+  chunkOrigin,
+  DALARAN_ANCHOR,
+  defaultDalaranTiles,
+  resolveChunkOrigin,
+  tileIndex,
+  tileOrigin,
+  tilesInWindow,
+  vertexWorld,
+} from '../src/coords';
+import { cityCullBounds, extentsContainOrigin } from '../src/extract/pipeline';
+import { textureSampling } from '../src/game/loadWorld';
+import { emptyBounds } from '../src/manifest';
+import { doodadMatrix, placementMatrix, transformPoint } from '../src/math';
 import { decodeMesh, encodeMesh, createMutableMesh, finishMesh, pushVertex } from '../src/meshFormat';
 import { parseAdt } from '../src/parsers/adt';
 import { decodeBlp } from '../src/parsers/blp';
 import { parseM2 } from '../src/parsers/m2';
 import { hashString, MPQ_HASH_FILE_KEY, openMpqBytes, writeMpq } from '../src/parsers/mpq';
 import { parseWmoGroup, parseWmoRoot, triangleCollides } from '../src/parsers/wmo';
-import { decodeHeightfield, encodeHeightfield, sampleChunkHeight } from '../src/terrain';
+import { ClampToEdgeWrapping, RepeatWrapping } from 'three';
+import { decodeHeightfield, encodeHeightfield, meshFromChunks, sampleChunkHeight } from '../src/terrain';
 
 describe('mpq', () => {
   it('matches the known Storm hash keys', () => {
@@ -242,12 +256,27 @@ describe('m2', () => {
 });
 
 describe('placement and meshes', () => {
-  it('turns a model-space point into world space', () => {
-    const matrix = placementMatrix([10, 20, 30], [0, 0, 90]);
+  it('matches noggit rotation_yzx without remapping MCNK axes', () => {
+    const still = transformPoint(placementMatrix([5, 6, 7], [0, 0, 0]), 1, 2, 3);
+    expect(still[0]).toBeCloseTo(6);
+    expect(still[1]).toBeCloseTo(8);
+    expect(still[2]).toBeCloseTo(10);
+    const yawed = transformPoint(placementMatrix([10, 20, 30], [0, 0, 90]), 1, 0, 0);
+    expect(yawed[0]).toBeCloseTo(10);
+    expect(yawed[1]).toBeCloseTo(19);
+    expect(yawed[2]).toBeCloseTo(30);
+    const pitched = transformPoint(placementMatrix([0, 0, 0], [90, 0, 0]), 0, 1, 0);
+    expect(pitched[0]).toBeCloseTo(0);
+    expect(pitched[1]).toBeCloseTo(0);
+    expect(pitched[2]).toBeCloseTo(-1);
+  });
+
+  it('leaves WMO doodad axes in Z-up file space', () => {
+    const matrix = doodadMatrix([5, 6, 7], [0, 0, 0, 1], 2);
     const point = transformPoint(matrix, 1, 0, 0);
-    expect(point[0]).toBeCloseTo(10);
-    expect(point[1]).toBeCloseTo(21);
-    expect(point[2]).toBeCloseTo(30);
+    expect(point[0]).toBeCloseTo(7);
+    expect(point[1]).toBeCloseTo(6);
+    expect(point[2]).toBeCloseTo(7);
   });
 
   it('round-trips a mesh and a heightfield', () => {
@@ -265,6 +294,100 @@ describe('placement and meshes', () => {
     const chunk = { baseX: tileOrigin(21), baseY: tileOrigin(30), baseZ: 10, holes: 0, heights, texture: null };
     const loaded = decodeHeightfield(encodeHeightfield([chunk]));
     expect(sampleChunkHeight(loaded[0] ?? chunk, chunk.baseX, chunk.baseY)).toBeCloseTo(15);
+    const meshed = meshFromChunks([chunk]);
+    expect(meshed.mesh.uvs[0]).toBeCloseTo(0);
+    expect(meshed.mesh.uvs[1]).toBeCloseTo(0);
+    const southeast = (8 * 9 + 8) * 2;
+    expect(meshed.mesh.uvs[southeast]).toBeCloseTo(1);
+    expect(meshed.mesh.uvs[southeast + 1]).toBeCloseTo(1);
+  });
+});
+
+describe('dalaran tile window', () => {
+  it('places the public teleport on Northrend_21_30 and derives the window from that point', () => {
+    expect(tileIndex(DALARAN_ANCHOR.x)).toBe(21);
+    expect(tileIndex(DALARAN_ANCHOR.y)).toBe(30);
+    expect(adtArchivePath(21, 30)).toBe('World\\Maps\\Northrend\\Northrend_21_30.adt');
+    const window = defaultDalaranTiles();
+    expect(window.minX).toBeLessThanOrEqual(21);
+    expect(window.maxX).toBeGreaterThanOrEqual(21);
+    expect(window.minY).toBeLessThanOrEqual(30);
+    expect(window.maxY).toBeGreaterThanOrEqual(30);
+    expect(window.minX).toBeLessThan(window.minY);
+  });
+
+  it('replaces a chunk header that is not in that chunk and keeps a close one', () => {
+    const [computedX, computedY] = chunkOrigin(21, 30, 2, 3);
+    const replaced = resolveChunkOrigin(21, 30, 2, 3, 0, 0);
+    expect(replaced.fromHeader).toBe(false);
+    expect(replaced.x).toBeCloseTo(computedX);
+    expect(replaced.y).toBeCloseTo(computedY);
+    expect(vertexWorld(replaced.x, replaced.y, 10, 0, 0, 1)[0]).toBeCloseTo(computedX);
+    const kept = resolveChunkOrigin(21, 30, 0, 0, tileOrigin(21) + 0.4, tileOrigin(30) - 0.2);
+    expect(kept.fromHeader).toBe(true);
+    expect(kept.x).toBeCloseTo(tileOrigin(21) + 0.4);
+  });
+
+  it('loads only the WDT tiles inside the window', () => {
+    const grid: boolean[][] = [];
+    for (let y = 0; y < 64; y += 1) {
+      const row: boolean[] = [];
+      for (let x = 0; x < 64; x += 1) {
+        row.push(false);
+      }
+      grid.push(row);
+    }
+    const row = grid[30];
+    if (row) {
+      row[21] = true;
+    }
+    expect(tilesInWindow({ minX: 19, maxX: 23, minY: 28, maxY: 32 }, { tiles: grid })).toEqual([[21, 30]]);
+    expect(tilesInWindow({ minX: 21, maxX: 21, minY: 30, maxY: 30 }, null)).toEqual([[21, 30]]);
+  });
+
+  it('does not cull the city when MODF extents are still in local space', () => {
+    const placement = {
+      path: 'World\\wmo\\Northrend\\Dalaran\\ND_Dalaran.wmo',
+      uniqueId: 1,
+      position: [5800, 600, 100] as [number, number, number],
+      rotation: [0, 0, 0] as [number, number, number],
+      doodadSet: 0,
+      nameSet: 0,
+      extentsMin: [0, 0, 0] as [number, number, number],
+      extentsMax: [1, 1, 1] as [number, number, number],
+    };
+    expect(extentsContainOrigin(placement)).toBe(false);
+    const bounds = cityCullBounds([placement], emptyBounds());
+    expect(bounds.min[0]).toBeLessThan(5800);
+    expect(bounds.max[0]).toBeGreaterThan(5800);
+    expect(bounds.min[1]).toBeLessThan(600);
+    expect(bounds.max[1]).toBeGreaterThan(600);
+  });
+});
+
+describe('texture sampling', () => {
+  it('keeps WoW top-left V and repeats unless the material clamps', () => {
+    const repeated = textureSampling({
+      texture: 'a.png',
+      twoSided: false,
+      blend: 'opaque',
+      unlit: false,
+      color: [1, 1, 1],
+    });
+    expect(repeated.flipY).toBe(false);
+    expect(repeated.wrapS).toBe(RepeatWrapping);
+    expect(repeated.wrapT).toBe(RepeatWrapping);
+    const clamped = textureSampling({
+      texture: 'a.png',
+      twoSided: false,
+      blend: 'opaque',
+      unlit: true,
+      color: [1, 1, 1],
+      clampS: true,
+      clampT: true,
+    });
+    expect(clamped.wrapS).toBe(ClampToEdgeWrapping);
+    expect(clamped.wrapT).toBe(ClampToEdgeWrapping);
   });
 });
 

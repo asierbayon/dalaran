@@ -56,6 +56,8 @@ describe('extract pipeline', () => {
       return Math.abs(x - 100) < 0.01 && Math.abs(y - 200) < 0.01 && Math.abs(z - 50) < 0.01;
     });
     expect(nearOrigin).toBe(true);
+    expect(decoded.uvs[0]).toBeCloseTo(0.25);
+    expect(decoded.uvs[1]).toBeCloseTo(0.75);
     expect(fs.existsSync(path.join(out, 'manifest.json'))).toBe(true);
     expect(fs.existsSync(path.join(out, 'textures', 'world', 'test.png'))).toBe(true);
   });
@@ -201,7 +203,9 @@ const buildWmoGroup = (): Uint8Array => {
     normals.f32(1);
   }
   const uvs = new Writer();
-  for (let i = 0; i < 4; i += 1) {
+  uvs.f32(0.25);
+  uvs.f32(0.75);
+  for (let i = 1; i < 4; i += 1) {
     uvs.f32(0);
     uvs.f32(0);
   }

@@ -77,8 +77,12 @@ export const rotationZ = (radians: number): Mat4 => {
 const DEG = Math.PI / 180;
 
 /**
- * ADT placement rotation used by Noggit (`rotation_yzx`) and WebWowViewer:
- * T * Ry * Rz * Rx, angles in degrees, Z-up world axes.
+ * ADT placement, matching Noggit's `rotation_yzx` in Z-up world axes.
+ *
+ * Noggit builds `T * Ry * Rz * Rx` with a left-handed axis rotation: +X (90° around Z)
+ * lands on -Y, and +Y (90° around X) lands on -Z. That is standard right-handed
+ * `T * Ry(ry) * Rz(-rz) * Rx(-rx)`. Positions stay in the same axes as MCNK
+ * (no 17066 remap). WMO-local doodads are already Z-up and do not use this.
  */
 export const placementMatrix = (
   position: readonly [number, number, number],
@@ -87,7 +91,7 @@ export const placementMatrix = (
 ): Mat4 => {
   const spin = multiplyMat4(
     rotationY(rotationDegrees[1] * DEG),
-    multiplyMat4(rotationZ(rotationDegrees[2] * DEG), rotationX(rotationDegrees[0] * DEG)),
+    multiplyMat4(rotationZ(-rotationDegrees[2] * DEG), rotationX(-rotationDegrees[0] * DEG)),
   );
   const placed = multiplyMat4(translation(position[0], position[1], position[2]), spin);
   if (scale === 1) {

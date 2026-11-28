@@ -1,6 +1,7 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  ClampToEdgeWrapping,
   DoubleSide,
   Group,
   InstancedMesh,
@@ -8,11 +9,13 @@ import {
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
+  RepeatWrapping,
   SRGBColorSpace,
   Texture,
   TextureLoader,
   type Material,
   type Scene,
+  type Wrapping,
 } from 'three';
 import type { Manifest, MaterialDef, MeshRef } from '../manifest';
 import { decodeMesh } from '../meshFormat';
@@ -26,6 +29,17 @@ export type LoadProgress = {
 
 const textureLoader = new TextureLoader();
 const textureCache = new Map<string, Promise<Texture | null>>();
+
+/** WoW textures are top-left origin. flipY stays false so file V is not mirrored. */
+export const textureSampling = (
+  def: MaterialDef,
+): { flipY: false; wrapS: Wrapping; wrapT: Wrapping } => {
+  return {
+    flipY: false,
+    wrapS: def.clampS ? ClampToEdgeWrapping : RepeatWrapping,
+    wrapT: def.clampT ? ClampToEdgeWrapping : RepeatWrapping,
+  };
+};
 
 const loadTexture = (url: string | null): Promise<Texture | null> => {
   if (!url) {
@@ -55,7 +69,15 @@ const colorValue = (color: [number, number, number]): number => {
 };
 
 const createMaterial = async (def: MaterialDef, base: string): Promise<Material> => {
-  const map = await loadTexture(def.texture ? `${base}${def.texture}` : null);
+  const loaded = await loadTexture(def.texture ? `${base}${def.texture}` : null);
+  let map: Texture | null = null;
+  if (loaded) {
+    map = loaded.clone();
+    const sampling = textureSampling(def);
+    map.flipY = sampling.flipY;
+    map.wrapS = sampling.wrapS;
+    map.wrapT = sampling.wrapT;
+  }
   const options = {
     map,
     color: colorValue(def.color),

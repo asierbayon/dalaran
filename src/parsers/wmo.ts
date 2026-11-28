@@ -8,9 +8,13 @@ export type WmoMaterial = {
   shader: number;
   blendMode: number;
   texture: string | null;
+  texture2: string | null;
+  texture3: string | null;
   twoSided: boolean;
   unlit: boolean;
   blend: BlendMode;
+  clampS: boolean;
+  clampT: boolean;
 };
 
 export type WmoDoodadSet = {
@@ -55,6 +59,8 @@ export type WmoRoot = {
 
 const F_UNLIT = 0x01;
 const F_UNCULLED = 0x04;
+const F_CLAMP_S = 0x40;
+const F_CLAMP_T = 0x80;
 
 const blendFromMode = (mode: number): BlendMode => {
   if (mode === 1) {
@@ -98,15 +104,23 @@ export const parseWmoRoot = (data: Uint8Array): WmoRoot => {
       const shader = reader.u32(offset + 4);
       const blendMode = reader.u32(offset + 8);
       const textureOffset = reader.u32(offset + 12);
+      const texture2Offset = reader.u32(offset + 0x18);
+      const texture3Offset = reader.u32(offset + 0x24);
       const texture = readName(textures, textureOffset);
+      const texture2 = readName(textures, texture2Offset);
+      const texture3 = readName(textures, texture3Offset);
       materials.push({
         flags,
         shader,
         blendMode,
         texture: texture.length > 0 ? texture : null,
+        texture2: texture2.length > 0 ? texture2 : null,
+        texture3: texture3.length > 0 ? texture3 : null,
         twoSided: (flags & F_UNCULLED) !== 0,
         unlit: (flags & F_UNLIT) !== 0,
         blend: blendFromMode(blendMode),
+        clampS: (flags & F_CLAMP_S) !== 0,
+        clampT: (flags & F_CLAMP_T) !== 0,
       });
     }
   }

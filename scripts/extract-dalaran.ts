@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { defaultDalaranTiles } from '../src/coords';
 import { extractDalaran, parseTileWindow } from '../src/extract/pipeline';
 
 const args = process.argv.slice(2);
@@ -23,7 +24,8 @@ Options:
   --client <dir>         Install directory that contains Data/ (or WOW_CLIENT_PATH)
   --out <dir>            Output directory (default public/data, or WOW_DATA_OUT)
   --locale <code>        Four-letter locale such as enUS (default: auto)
-  --tiles <x,y>          ADT window, for example 19-23,28-32
+  --tiles <x,y>          ADT window MINX-MAXX,MINY-MAXY. Default is derived from the
+                         public Dalaran teleport plus 1200 yards.
   --texture-size <px>    Maximum texture edge (default 512)
   -h, --help             Show this help
 
@@ -39,7 +41,10 @@ if (!client) {
 }
 
 const outDir = path.resolve(valueAfter('--out') ?? process.env.WOW_DATA_OUT ?? 'public/data');
-const tiles = parseTileWindow(valueAfter('--tiles') ?? '19-23,28-32');
+const derived = defaultDalaranTiles();
+const tiles = parseTileWindow(
+  valueAfter('--tiles') ?? `${derived.minX}-${derived.maxX},${derived.minY}-${derived.maxY}`,
+);
 const textureSize = Number(valueAfter('--texture-size') ?? '512');
 
 const result = extractDalaran({

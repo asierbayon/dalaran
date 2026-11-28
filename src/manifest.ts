@@ -11,6 +11,9 @@ export type MaterialDef = {
   blend: BlendMode;
   unlit: boolean;
   color: [number, number, number];
+  /** WoW addressing is repeat unless the material sets F_CLAMP_S / F_CLAMP_T. */
+  clampS?: boolean;
+  clampT?: boolean;
 };
 
 export type MeshRef = {

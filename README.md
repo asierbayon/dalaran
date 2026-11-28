@@ -45,7 +45,7 @@ npm run extract -- --help
 Useful options:
 
 - `--locale enUS` if auto-detection picks the wrong folder. Locale archives are only needed when a file lives there; Dalaran geometry is usually in `lichking.MPQ` and the patches.
-- `--tiles 19-23,28-32` is the default window. Dalaran sits on Northrend tile 21,30 (world coordinates around 5800, 600). Widen the window if the city WMO is not in those tiles.
+- `--tiles` defaults to the ADTs around the public Dalaran teleport on map 571 (`5804.15, 624.77`), expanded by 1200 yards. That is Northrend `18-23,28-33` and always includes `Northrend_21_30`. The filename order is X then Y. A `Northrend.wdt` drops tiles the client marks empty, and a Dalaran WMO whose world extents leave the window pulls those tiles in.
 - `--texture-size 512` caps BLP textures when they are written as PNG.
 
 The extractor reads archives in client order (`common` through `patch-3`, then the locale patches) so a later patch wins. It keeps ADTs in the tile window, WMO placements whose path contains `dalaran` (including `World\wmo\Northrend\Dalaran\ND_Dalaran.wmo` and its groups), doodads inside that city's bounds, and the BLP textures those files reference.
@@ -82,13 +82,13 @@ Verified here:
 - ADT chunk heights, texture layer, and MODF placement
 - WMO root materials and a group floor
 - M2 bind-pose triangles through a `.skin` vertex lookup
-- Placement matrix `T * Ry * Rz * Rx`
+- Placement matrix matches Noggit `rotation_yzx` (`T * Ry * Rz(-rz) * Rx(-rx)`), same axes as MCNK
 - Character controller on the procedural courtyard: landing, a blocking pillar, a step up onto a platform, and a tall wall
 - The full extract pipeline, from a fake `Data/lichking.MPQ` to `manifest.json`, a world-space floor vertex, a PNG, and a spawn on that floor
 
 Not verified:
 
-- No Wrath 3.3.5a client was available in this environment, so none of this was checked against real Dalaran geometry, textures, or coordinates. Expect to correct placement, UV orientation, or which tiles to load once a real extract is on disk.
+- No Wrath 3.3.5a client was available in this environment, so none of this was checked against real Dalaran geometry, textures, or coordinates. Placement, UVs, and the tile window are locked to the public layout (Noggit `rotation_yzx`, top-left texture V, `Northrend_21_30` for the published teleport) by fixtures, not by a walk through the city.
 - WMO doodad quaternions are used as stored (Z-up). That matches the public format notes and was not compared with the game.
 - Terrain uses the first texture layer only. Alpha blending, ground clutter, and liquids are not built.
 - M2 doodads are the bind pose. Skins, animations, and particles are not played. Creature and character models are not assembled.
