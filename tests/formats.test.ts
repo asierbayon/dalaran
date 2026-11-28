@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { encodeChunk, Writer } from '../src/binary';
 import {
@@ -19,7 +20,8 @@ import { decodeMesh, encodeMesh, createMutableMesh, finishMesh, pushVertex } fro
 import { parseAdt } from '../src/parsers/adt';
 import { decodeBlp } from '../src/parsers/blp';
 import { parseM2 } from '../src/parsers/m2';
-import { hashString, MPQ_HASH_FILE_KEY, openMpqBytes, writeMpq } from '../src/parsers/mpq';
+import { implode } from 'node-pkware/simple';
+import { decompressSector, hashString, MPQ_HASH_FILE_KEY, openMpqBytes, writeMpq } from '../src/parsers/mpq';
 import { parseWmoGroup, parseWmoRoot, triangleCollides } from '../src/parsers/wmo';
 import { ClampToEdgeWrapping, RepeatWrapping } from 'three';
 import { decodeHeightfield, encodeHeightfield, meshFromChunks, sampleChunkHeight } from '../src/terrain';
@@ -39,7 +41,45 @@ describe('mpq', () => {
     expect(new TextDecoder().decode(read ?? new Uint8Array())).toBe('dalaran-walker');
     expect(mpq.read('missing.bin')).toBeNull();
   });
+
+  it('reads PKWARE, raw implode, bzip2, and a pkware-then-zlib combination', () => {
+    const plain = new TextEncoder().encode('dalaran-pkware-sector');
+    const pk = new Uint8Array(implode(plain.buffer.slice(plain.byteOffset, plain.byteOffset + plain.byteLength), 'binary', 'large'));
+    const pkStored = new Uint8Array(1 + pk.length);
+    pkStored[0] = 0x08;
+    pkStored.set(pk, 1);
+    const zipped = new Uint8Array(zlib.deflateSync(plain));
+    const bothInner = new Uint8Array(implode(zipped.buffer.slice(zipped.byteOffset, zipped.byteOffset + zipped.byteLength), 'binary', 'large'));
+    const both = new Uint8Array(1 + bothInner.length);
+    both[0] = 0x0a;
+    both.set(bothInner, 1);
+    const bzip = Uint8Array.from([
+      66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 115, 225, 60, 41, 0, 0, 2, 145, 128, 0, 2, 52, 37, 80, 16, 32, 0, 49, 0, 48, 32, 52, 98, 112, 68, 38, 97, 211, 241, 119, 36, 83, 133, 9, 7, 62, 19, 194, 144,
+    ]);
+    const bzipStored = new Uint8Array(1 + bzip.length);
+    bzipStored[0] = 0x10;
+    bzipStored.set(bzip, 1);
+    const archive = writeMpq([
+      { path: 'pk.bin', data: plain, stored: pkStored },
+      { path: 'implode.bin', data: plain, stored: pk, implode: true },
+      { path: 'both.bin', data: plain, stored: both },
+      { path: 'bz.bin', data: new TextEncoder().encode('dalaran-bzip'), stored: bzipStored },
+    ]);
+    const mpq = openMpqBytes(archive);
+    expect(new TextDecoder().decode(mpq.read('pk.bin') ?? new Uint8Array())).toBe('dalaran-pkware-sector');
+    expect(new TextDecoder().decode(mpq.read('implode.bin') ?? new Uint8Array())).toBe('dalaran-pkware-sector');
+    expect(new TextDecoder().decode(mpq.read('both.bin') ?? new Uint8Array())).toBe('dalaran-pkware-sector');
+    expect(new TextDecoder().decode(mpq.read('bz.bin') ?? new Uint8Array())).toBe('dalaran-bzip');
+  });
+
+  it('names compression methods it refuses', () => {
+    expect(() => decompressSector(Uint8Array.of(0x01, 0), 1, 'a.wav')).toThrow(/Huffman/);
+    expect(() => decompressSector(Uint8Array.of(0x40, 0), 1, 'a.wav')).toThrow(/ADPCM mono/);
+    expect(() => decompressSector(Uint8Array.of(0x20, 0), 1, 'a.bin')).toThrow(/sparse/);
+    expect(() => decompressSector(Uint8Array.of(0x12, 0), 1, 'a.bin')).toThrow(/LZMA/);
+  });
 });
+
 
 describe('blp', () => {
   it('decodes a palette image', () => {

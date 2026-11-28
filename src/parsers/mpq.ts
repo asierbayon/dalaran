@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import zlib from 'node:zlib';
+import bz2 from 'bz2';
+import { explode } from 'node-pkware/simple';
 
 /**
  * MPQ v1 reader for Wrath 3.3.5a archives.
  * Hashing and the table cipher follow the StormLib / MPQ specification.
- * File data compression supported here is zlib (the method WoW uses for
- * models, maps and textures). Other masks throw a clear error.
+ * Sector compression implemented here is zlib, PKWARE DCL, and bzip2, including
+ * combinations, in StormLib's decompress order. Huffman, ADPCM, sparse, and
+ * LZMA throw a named error.
  */
 
 const HASH_TABLE_OFFSET = 0x000;
@@ -242,18 +245,25 @@ export class MpqArchive {
         throw new Error(`MPQ binary patch files are not supported (${filePath})`);
       }
     }
-    if ((block.flags & FILE_SINGLE_UNIT) !== 0 && (block.flags & (FILE_COMPRESS | FILE_IMPLODE)) !== 0) {
+    if ((block.flags & FILE_SINGLE_UNIT) !== 0 && (block.flags & FILE_COMPRESS) !== 0) {
       let data = copyBytes(readExact(this.source, base, block.compressedSize));
       if ((block.flags & FILE_ENCRYPTED) !== 0) {
         data = decryptBytes(data, key);
       }
       return decompressSector(data, block.uncompressedSize, filePath);
     }
+    if ((block.flags & FILE_SINGLE_UNIT) !== 0 && (block.flags & FILE_IMPLODE) !== 0) {
+      let data = copyBytes(readExact(this.source, base, block.compressedSize));
+      if ((block.flags & FILE_ENCRYPTED) !== 0) {
+        data = decryptBytes(data, key);
+      }
+      return explodePkware(data, filePath);
+    }
     if ((block.flags & FILE_COMPRESS) !== 0) {
       return this.readSectors(block, base, key, filePath);
     }
     if ((block.flags & FILE_IMPLODE) !== 0) {
-      throw new Error(`PKWARE implode is not supported (${filePath})`);
+      return this.readSectors(block, base, key, filePath, true);
     }
     let stored = copyBytes(readExact(this.source, base, block.uncompressedSize));
     if ((block.flags & FILE_ENCRYPTED) !== 0) {
@@ -262,7 +272,7 @@ export class MpqArchive {
     return stored;
   }
 
-  private readSectors(block: BlockEntry, base: number, key: number, filePath: string): Uint8Array {
+  private readSectors(block: BlockEntry, base: number, key: number, filePath: string, implode = false): Uint8Array {
     const sectorSize = 512 << this.sectorShift;
     const sectorCount = Math.max(1, Math.ceil(block.uncompressedSize / sectorSize));
     const extra = (block.flags & FILE_SECTOR_CRC) !== 0 ? 1 : 0;
@@ -285,7 +295,11 @@ export class MpqArchive {
         sector = decryptBytes(sector, (key + i) >>> 0);
       }
       const expected = Math.min(sectorSize, block.uncompressedSize - written);
-      const plain = sector.length === expected ? sector : decompressSector(sector, expected, filePath);
+      const plain = sector.length === expected
+        ? sector
+        : implode
+          ? explodePkware(sector, filePath)
+          : decompressSector(sector, expected, filePath);
       out.set(plain.subarray(0, expected), written);
       written += Math.min(plain.length, expected);
     }
@@ -301,21 +315,69 @@ const decryptBytes = (data: Uint8Array, key: number): Uint8Array => {
   return padded.subarray(0, data.length);
 };
 
-const decompressSector = (data: Uint8Array, expected: number, filePath: string): Uint8Array => {
+type CompressionStep = {
+  mask: number;
+  name: string;
+  run: ((payload: Uint8Array, filePath: string) => Uint8Array) | null;
+};
+
+const COMPRESSION_ORDER: CompressionStep[] = [
+  { mask: 0x10, name: 'bzip2', run: (payload) => bunzip(payload) },
+  { mask: 0x08, name: 'pkware', run: (payload, filePath) => explodePkware(payload, filePath) },
+  { mask: 0x02, name: 'zlib', run: (payload, filePath) => inflate(payload, filePath) },
+  { mask: 0x01, name: 'Huffman', run: null },
+  { mask: 0x80, name: 'ADPCM stereo', run: null },
+  { mask: 0x40, name: 'ADPCM mono', run: null },
+  { mask: 0x20, name: 'sparse', run: null },
+];
+
+const KNOWN_COMPRESSION = COMPRESSION_ORDER.reduce((mask, step) => mask | step.mask, 0);
+
+/**
+ * One compressed sector. The first byte is the method mask, except 0x12 which
+ * is LZMA (a Cataclysm value, not a bit combination). Multiple bits are undone
+ * in StormLib's fixed order.
+ */
+export const decompressSector = (data: Uint8Array, expected: number, filePath: string): Uint8Array => {
   if (data.length === 0) {
     return new Uint8Array(expected);
   }
   const method = data[0] ?? 0;
-  const payload = data.subarray(1);
-  if (method === 0x02) {
-    return inflate(payload, expected, filePath);
+  if (method === 0x12) {
+    throw new Error(`MPQ LZMA (0x12) is not a 3.3.5a method and is not implemented (${filePath})`);
   }
-  throw new Error(
-    `Unsupported MPQ compression 0x${method.toString(16)} in ${filePath}. This extractor supports zlib.`,
-  );
+  if ((method & ~KNOWN_COMPRESSION) !== 0) {
+    throw new Error(`Unsupported MPQ compression 0x${method.toString(16)} in ${filePath}`);
+  }
+  let payload = data.subarray(1);
+  for (const step of COMPRESSION_ORDER) {
+    if ((method & step.mask) === 0) {
+      continue;
+    }
+    if (!step.run) {
+      throw new Error(`MPQ ${step.name} compression (0x${step.mask.toString(16)}) is not implemented (${filePath})`);
+    }
+    payload = step.run(payload, filePath);
+  }
+  return payload;
 };
 
-const inflate = (payload: Uint8Array, expected: number, filePath: string): Uint8Array => {
+const explodePkware = (payload: Uint8Array, filePath: string): Uint8Array => {
+  try {
+    const exploded = explode(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));
+    return new Uint8Array(exploded);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'explode failed';
+    throw new Error(`Failed to explode PKWARE data in ${filePath}: ${message}`);
+  }
+};
+
+const bunzip = (payload: Uint8Array): Uint8Array => {
+  const opened = bz2.decompress(payload);
+  return opened instanceof Uint8Array ? opened : new Uint8Array(opened);
+};
+
+const inflate = (payload: Uint8Array, filePath: string): Uint8Array => {
   try {
     const inflated = zlib.inflateSync(payload);
     return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
@@ -325,7 +387,7 @@ const inflate = (payload: Uint8Array, expected: number, filePath: string): Uint8
       return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'inflate failed';
-      throw new Error(`Failed to inflate ${filePath} (expected ${expected} bytes): ${message}`);
+      throw new Error(`Failed to inflate ${filePath}: ${message}`);
     }
   }
 };
@@ -387,6 +449,10 @@ export type ArchiveFile = {
   path: string;
   data: Uint8Array;
   compress?: boolean;
+  /** On-disk bytes, including the method mask. Used to test compressors other than zlib. */
+  stored?: Uint8Array;
+  /** FILE_IMPLODE, with no method byte. `stored` is raw PKWARE. */
+  implode?: boolean;
 };
 
 /** Builds a v1 MPQ with encrypted hash and block tables. Used by tests and fixtures. */
@@ -397,14 +463,17 @@ export const writeMpq = (files: ArchiveFile[], sectorShift = 3): Uint8Array => {
   let cursor = headerSize;
   const blocks: BlockEntry[] = [];
   for (const file of files) {
-    const compress = file.compress !== false;
-    const stored = compress ? compressWhole(file.data) : file.data;
+    const compress = file.compress !== false && !file.stored;
+    const stored = file.stored ?? (compress ? compressWhole(file.data) : file.data);
+    const flags = file.stored
+      ? FILE_EXISTS | (file.implode ? FILE_IMPLODE | FILE_SINGLE_UNIT : FILE_COMPRESS | FILE_SINGLE_UNIT)
+      : FILE_EXISTS | (compress ? FILE_COMPRESS | FILE_SINGLE_UNIT : 0);
     payloads.push(stored);
     blocks.push({
       filePos: cursor,
       compressedSize: stored.length,
       uncompressedSize: file.data.length,
-      flags: FILE_EXISTS | (compress ? FILE_COMPRESS | FILE_SINGLE_UNIT : 0),
+      flags,
     });
     cursor += stored.length;
   }

@@ -77,7 +77,7 @@ Tests build synthetic MPQ, ADT, WMO, M2, SKIN, and BLP fixtures in memory. They 
 
 Verified here:
 
-- MPQ v1 read/write against a generated archive (encrypted hash and block tables, zlib single-unit files) and the known StormLib table keys
+- MPQ v1 read/write against a generated archive (encrypted hash and block tables, zlib, PKWARE, raw implode, bzip2, and PKWARE wrapped around zlib) and the known StormLib table keys
 - BLP2 palette and DXT1 decoding
 - ADT chunk heights, every texture layer blended by the alpha map (8-bit, 4-bit, and compressed), MH2O liquid quads, and MODF placement
 - WMO two-layer shaders (6, 8, 9, 13) keep the second UV set and blend by the second vertex-color alpha
@@ -93,7 +93,7 @@ Not verified:
 - No Wrath 3.3.5a client was available in this environment, so none of this was checked against real Dalaran geometry, textures, or coordinates. Placement, UVs, and the tile window are locked to the public layout (Noggit `rotation_yzx`, top-left texture V, `Northrend_21_30` for the published teleport) by fixtures, not by a walk through the city.
 - WMO doodad quaternions are used as stored (Z-up). That matches the public format notes and was not compared with the game.
 - The terrain blend, liquid quads, WMO stage mix, and doodad bone motion are checked on synthetic files, not on a real Northrend tile, so the city can still look wrong. Ground clutter is not built. Liquid is drawn, not swum. Env-map shaders (3 and 5) stay on the first texture. Spline bone tracks are read at the right stride and then linearly blended. Sequences stored only in `.anim` files stay in the bind pose.
-- MPQ compression other than zlib (PKWARE, Huffman, bzip2, binary `PTCH` patches) is rejected with an error for that file.
+- MPQ zlib, PKWARE (including raw implode), and bzip2 are tested, including PKWARE wrapped around zlib. Huffman, ADPCM, sparse, and LZMA are refused by name. Binary `PTCH` patches are still refused.
 - A capsule is the player. [`@roboto_/wotlk-viewer-core`](https://github.com/r-o-b-o-t-o/wotlk-viewer) can render a dressed character, but it wants a full client extract (DBCs, creature and item models). That is outside this city's extract.
 
 ## Layout
