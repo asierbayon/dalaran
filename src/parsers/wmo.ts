@@ -41,7 +41,11 @@ export type WmoGroup = {
   vertices: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
+  /** Second MOTV set. Null when the group has one UV set. */
+  uvs2: Float32Array | null;
   colors: Uint8Array | null;
+  /** Second MOCV alpha, 0–255, one byte per vertex. Used to mix texture stages. */
+  blendWeights: Uint8Array | null;
   indices: Uint16Array;
   /** One flag byte per triangle. materialId 0xFF is collision-only. */
   triangleFlags: Uint8Array;
@@ -211,14 +215,21 @@ export const parseWmoGroup = (data: Uint8Array): WmoGroup => {
       normals[i] = normalReader.f32(i * 4);
     }
   }
-  const uvs = new Float32Array(vertexCount * 2);
-  if (motv) {
-    const uvReader = new Reader(motv.data);
-    const count = Math.min(vertexCount * 2, Math.floor(motv.data.length / 4));
-    for (let i = 0; i < count; i += 1) {
-      uvs[i] = uvReader.f32(i * 4);
+  const readUvs = (chunk: { data: Uint8Array } | null): Float32Array | null => {
+    if (!chunk) {
+      return null;
     }
-  }
+    const uvReader = new Reader(chunk.data);
+    const values = new Float32Array(vertexCount * 2);
+    const count = Math.min(vertexCount * 2, Math.floor(chunk.data.length / 4));
+    for (let i = 0; i < count; i += 1) {
+      values[i] = uvReader.f32(i * 4);
+    }
+    return values;
+  };
+  const motvs = source.filter((chunk) => chunk.magic === 'MOTV');
+  const uvs = readUvs(motvs[0] ?? motv) ?? new Float32Array(vertexCount * 2);
+  const uvs2 = motvs.length > 1 ? readUvs(motvs[1] ?? null) : null;
   const indexCount = Math.floor(movi.data.length / 2);
   const indices = new Uint16Array(indexCount);
   const indexReader = new Reader(movi.data);
@@ -245,18 +256,39 @@ export const parseWmoGroup = (data: Uint8Array): WmoGroup => {
       });
     }
   }
-  let colors: Uint8Array | null = null;
-  if (mocv && mocv.data.length >= vertexCount * 4) {
-    colors = new Uint8Array(vertexCount * 4);
+  const mocvs = source.filter((chunk) => chunk.magic === 'MOCV');
+  const readColors = (chunk: { data: Uint8Array } | undefined): Uint8Array | null => {
+    if (!chunk || chunk.data.length < vertexCount * 4) {
+      return null;
+    }
+    const converted = new Uint8Array(vertexCount * 4);
     for (let i = 0; i < vertexCount; i += 1) {
-      const b = mocv.data[i * 4] ?? 255;
-      const g = mocv.data[i * 4 + 1] ?? 255;
-      const r = mocv.data[i * 4 + 2] ?? 255;
-      const a = mocv.data[i * 4 + 3] ?? 255;
-      colors[i * 4] = r;
-      colors[i * 4 + 1] = g;
-      colors[i * 4 + 2] = b;
-      colors[i * 4 + 3] = a;
+      const b = chunk.data[i * 4] ?? 255;
+      const g = chunk.data[i * 4 + 1] ?? 255;
+      const r = chunk.data[i * 4 + 2] ?? 255;
+      const a = chunk.data[i * 4 + 3] ?? 255;
+      converted[i * 4] = r;
+      converted[i * 4 + 1] = g;
+      converted[i * 4 + 2] = b;
+      converted[i * 4 + 3] = a;
+    }
+    return converted;
+  };
+  const hasVertexColors = (flags & 0x4) !== 0;
+  const hasBlendColors = (flags & 0x1000000) !== 0;
+  let colors: Uint8Array | null = null;
+  let blendSource: { data: Uint8Array } | undefined;
+  if (hasVertexColors || !hasBlendColors) {
+    colors = readColors(mocvs[0] ?? mocv ?? undefined);
+  }
+  if (hasBlendColors) {
+    blendSource = hasVertexColors ? mocvs[1] : mocvs[0] ?? mocv ?? undefined;
+  }
+  let blendWeights: Uint8Array | null = null;
+  if (blendSource && blendSource.data.length >= vertexCount * 4) {
+    blendWeights = new Uint8Array(vertexCount);
+    for (let i = 0; i < vertexCount; i += 1) {
+      blendWeights[i] = blendSource.data[i * 4 + 3] ?? 0;
     }
   }
   return {
@@ -264,7 +296,9 @@ export const parseWmoGroup = (data: Uint8Array): WmoGroup => {
     vertices,
     normals,
     uvs,
+    uvs2,
     colors,
+    blendWeights,
     indices,
     triangleFlags,
     triangleMaterials,
@@ -314,3 +348,11 @@ export const doodadsForSet = (root: WmoRoot, doodadSet: number): WmoDoodad[] => 
 
 export const GROUP_ANTIPORTAL = 0x04000000;
 export const GROUP_NO_DRAW = 0x08000000;
+
+/** Two diffuse textures. Env shaders (3, 5) use the second slot as a reflection, not a blend. */
+export const wmoBlendsSecondLayer = (shader: number, texture2: string | null): boolean => {
+  if (!texture2) {
+    return false;
+  }
+  return shader === 6 || shader === 8 || shader === 9 || shader === 13;
+};

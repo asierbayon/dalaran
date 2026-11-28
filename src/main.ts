@@ -4,6 +4,7 @@ import { createAvatar } from './game/avatar';
 import { CollisionWorld, PLAYER_BODY, stepBody, type BodyState } from './game/collision';
 import { attachControls, createLookState, wishWorld } from './game/controls';
 import { COURTYARD_SPAWN, courtyardSolids, courtyardTriangles } from './game/courtyard';
+import type { DoodadAnimator } from './game/animateDoodads';
 import { loadManifestWorld } from './game/loadWorld';
 import { createView, resizeView } from './game/scene';
 import type { Manifest } from './manifest';
@@ -26,6 +27,7 @@ const look = createLookState();
 attachControls(canvas, look, lookButton);
 
 const body: BodyState = { x: 0, y: 0, z: 2, vz: 0 };
+const animators: DoodadAnimator[] = [];
 let running = true;
 
 const setBanner = (title: string, lines: string[]): void => {
@@ -113,6 +115,9 @@ const startLoop = (): void => {
       const speed = look.sprint ? 12 : 7;
       const wish = wishWorld(look, speed);
       stepBody(world, body, wish.x, wish.y, dt, PLAYER_BODY);
+      for (const animator of animators) {
+        animator.advance(dt);
+      }
     }
     avatar.position.set(body.x, body.y, body.z);
     avatar.rotation.z = look.yaw;
@@ -153,9 +158,10 @@ const boot = async (): Promise<void> => {
   running = false;
   setBanner('Loading Dalaran', ['Reading terrain, buildings and doodads…']);
   try {
-    await loadManifestWorld(manifest, view.scene, world, (progress) => {
+    const loaded = await loadManifestWorld(manifest, view.scene, world, (progress) => {
       setBanner('Loading Dalaran', [`${progress.label}`, `${progress.loaded} / ${progress.total}`]);
     });
+    animators.push(...loaded);
     body.x = manifest.spawn.x;
     body.y = manifest.spawn.y;
     body.z = manifest.spawn.z + 0.1;

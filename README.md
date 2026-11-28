@@ -79,7 +79,9 @@ Verified here:
 
 - MPQ v1 read/write against a generated archive (encrypted hash and block tables, zlib single-unit files) and the known StormLib table keys
 - BLP2 palette and DXT1 decoding
-- ADT chunk heights, every texture layer blended by the alpha map (8-bit, 4-bit, and compressed), and MODF placement
+- ADT chunk heights, every texture layer blended by the alpha map (8-bit, 4-bit, and compressed), MH2O liquid quads, and MODF placement
+- WMO two-layer shaders (6, 8, 9, 13) keep the second UV set and blend by the second vertex-color alpha
+- M2 stand sequences with in-file linear bone tracks, including a child bone in its parent
 - WMO root materials and a group floor
 - M2 bind-pose triangles through a `.skin` vertex lookup
 - Placement matrix matches Noggit `rotation_yzx` (`T * Ry * Rz(-rz) * Rx(-rx)`), same axes as MCNK
@@ -90,8 +92,7 @@ Not verified:
 
 - No Wrath 3.3.5a client was available in this environment, so none of this was checked against real Dalaran geometry, textures, or coordinates. Placement, UVs, and the tile window are locked to the public layout (Noggit `rotation_yzx`, top-left texture V, `Northrend_21_30` for the published teleport) by fixtures, not by a walk through the city.
 - WMO doodad quaternions are used as stored (Z-up). That matches the public format notes and was not compared with the game.
-- The terrain blend is checked on synthetic alpha maps, not on a real Northrend tile, so the painted result may still look wrong. Ground clutter and liquids are not built.
-- M2 doodads are the bind pose. Skins, animations, and particles are not played. Creature and character models are not assembled.
+- The terrain blend, liquid quads, WMO stage mix, and doodad bone motion are checked on synthetic files, not on a real Northrend tile, so the city can still look wrong. Ground clutter is not built. Liquid is drawn, not swum. Env-map shaders (3 and 5) stay on the first texture. Spline bone tracks are read at the right stride and then linearly blended. Sequences stored only in `.anim` files stay in the bind pose.
 - MPQ compression other than zlib (PKWARE, Huffman, bzip2, binary `PTCH` patches) is rejected with an error for that file.
 - A capsule is the player. [`@roboto_/wotlk-viewer-core`](https://github.com/r-o-b-o-t-o/wotlk-viewer) can render a dressed character, but it wants a full client extract (DBCs, creature and item models). That is outside this city's extract.
 

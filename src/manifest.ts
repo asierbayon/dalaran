@@ -14,12 +14,17 @@ export type MaterialDef = {
   /** WoW addressing is repeat unless the material sets F_CLAMP_S / F_CLAMP_T. */
   clampS?: boolean;
   clampT?: boolean;
+  /** Second diffuse stage. Set for WMO shaders that blend two textures. */
+  texture2?: string | null;
+  shader?: number;
 };
 
 export type MeshRef = {
   url: string;
   materials: MaterialDef[];
   bounds: Bounds;
+  /** Present when the doodad has an in-file M2 sequence that should play. */
+  animation?: string | null;
 };
 
 export type DoodadInstance = {
@@ -33,6 +38,7 @@ export type TerrainTile = {
   tileY: number;
   mesh: MeshRef;
   heightfield: string;
+  liquid?: MeshRef | null;
 };
 
 export type WmoGroupRef = {

@@ -20,6 +20,9 @@ export type M2Mesh = {
   positions: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
+  /** Four weights then four bone indices per vertex, matching the M2 vertex. */
+  boneWeights: Uint8Array;
+  boneIndices: Uint8Array;
   indices: Uint32Array;
   batches: M2Batch[];
 };
@@ -69,11 +72,21 @@ export const parseM2 = (modelBytes: Uint8Array, skinBytes: Uint8Array | null): M
   const positions = new Float32Array(vertices.count * 3);
   const normals = new Float32Array(vertices.count * 3);
   const uvs = new Float32Array(vertices.count * 2);
+  const boneWeights = new Uint8Array(vertices.count * 4);
+  const boneIndices = new Uint8Array(vertices.count * 4);
   for (let i = 0; i < vertices.count; i += 1) {
     const offset = vertices.offset + i * VERTEX_SIZE;
     positions[i * 3] = reader.f32(offset);
     positions[i * 3 + 1] = reader.f32(offset + 4);
     positions[i * 3 + 2] = reader.f32(offset + 8);
+    boneWeights[i * 4] = reader.u8(offset + 12);
+    boneWeights[i * 4 + 1] = reader.u8(offset + 13);
+    boneWeights[i * 4 + 2] = reader.u8(offset + 14);
+    boneWeights[i * 4 + 3] = reader.u8(offset + 15);
+    boneIndices[i * 4] = reader.u8(offset + 16);
+    boneIndices[i * 4 + 1] = reader.u8(offset + 17);
+    boneIndices[i * 4 + 2] = reader.u8(offset + 18);
+    boneIndices[i * 4 + 3] = reader.u8(offset + 19);
     normals[i * 3] = reader.f32(offset + 20);
     normals[i * 3 + 1] = reader.f32(offset + 24);
     normals[i * 3 + 2] = reader.f32(offset + 28);
@@ -147,7 +160,7 @@ export const parseM2 = (modelBytes: Uint8Array, skinBytes: Uint8Array | null): M
       blend: 'opaque',
     });
   }
-  return { name, positions, normals, uvs, indices, batches };
+  return { name, positions, normals, uvs, boneWeights, boneIndices, indices, batches };
 };
 
 const collisionMesh = (
@@ -189,7 +202,16 @@ const collisionMesh = (
       blend: 'opaque',
     });
   }
-  return { name, positions: usedPositions, normals: usedNormals, uvs: usedUvs, indices, batches };
+  return {
+    name,
+    positions: usedPositions,
+    normals: usedNormals,
+    uvs: usedUvs,
+    boneWeights: new Uint8Array(usedPositions.length / 3 * 4),
+    boneIndices: new Uint8Array(usedPositions.length / 3 * 4),
+    indices,
+    batches,
+  };
 };
 
 type SkinSubmesh = { indexStart: number; indexCount: number };

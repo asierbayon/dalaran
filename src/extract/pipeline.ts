@@ -19,8 +19,10 @@ import { parseAdt, parseWdt, type PlacedWmo } from '../parsers/adt';
 import { decodeBlp, fitImage, type RgbaImage } from '../parsers/blp';
 import { parseM2, skinPathFor } from '../parsers/m2';
 import { MpqArchive, normalizeArchivePath, openMpqFile } from '../parsers/mpq';
-import { doodadsForSet, GROUP_ANTIPORTAL, GROUP_NO_DRAW, parseWmoGroup, parseWmoRoot, triangleCollides, wmoGroupPath } from '../parsers/wmo';
+import { doodadsForSet, GROUP_ANTIPORTAL, GROUP_NO_DRAW, parseWmoGroup, parseWmoRoot, triangleCollides, wmoBlendsSecondLayer, wmoGroupPath } from '../parsers/wmo';
+import { clipFromM2, encodeClip } from '../doodadAnim';
 import { encodeCollision } from '../game/collision';
+import { liquidColor, meshFromLiquids } from '../liquid';
 import { encodeHeightfield, meshFromChunks, type HeightChunk } from '../terrain';
 import { alphasForChunk, bakeTileAtlas } from '../terrainBlend';
 
@@ -330,6 +332,7 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     parsed: ReturnType<typeof parseAdt>;
     mesh: { url: string; materials: MaterialDef[]; bounds: Bounds };
     heightfield: string;
+    liquid: { url: string; materials: MaterialDef[]; bounds: Bounds } | null;
   }> = [];
   const loadedTiles = new Set<string>();
   const loadTile = (tileX: number, tileY: number): void => {
@@ -387,12 +390,34 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     writeBytes(options.outDir, meshUrl, encodeMesh(built.mesh));
     writeBytes(options.outDir, heightUrl, encodeHeightfield(heightChunks));
     filesWritten += 2;
+    let liquid: { url: string; materials: MaterialDef[]; bounds: Bounds } | null = null;
+    if (tile.liquids.length > 0) {
+      const liquidMesh = meshFromLiquids(tileX, tileY, tile.liquids);
+      if (liquidMesh.indices.length > 0) {
+        const liquidUrl = `terrain/northrend_${tileX}_${tileY}.liquid.dmsh`;
+        writeBytes(options.outDir, liquidUrl, encodeMesh(liquidMesh));
+        filesWritten += 1;
+        const liquidType = tile.liquids[0]?.instances[0]?.liquidType ?? 1;
+        liquid = {
+          url: liquidUrl,
+          materials: [{
+            texture: null,
+            twoSided: false,
+            blend: 'blend',
+            unlit: true,
+            color: liquidColor(liquidType),
+          }],
+          bounds: liquidMesh.bounds,
+        };
+      }
+    }
     tiles.push({
       tileX,
       tileY,
       parsed: tile,
       mesh: { url: meshUrl, materials, bounds: built.mesh.bounds },
       heightfield: heightUrl,
+      liquid,
     });
   };
   for (const [tileX, tileY] of tilesInWindow(options.tiles, wdt)) {
@@ -486,6 +511,8 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     const mesh = createMutableMesh();
     const materials: MaterialDef[] = [];
     const materialIndex = new Map<string, number>();
+    const skinWeights: number[] = [];
+    const skinBones: number[] = [];
     for (const batch of parsed.batches) {
       const signature = `${batch.texture ?? ''}|${batch.blend}|${batch.unlit}`;
       let index = materialIndex.get(signature);
@@ -519,6 +546,10 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
             parsed.uvs[id * 2] ?? 0,
             parsed.uvs[id * 2 + 1] ?? 0,
           ));
+          for (let influence = 0; influence < 4; influence += 1) {
+            skinWeights.push(parsed.boneWeights[id * 4 + influence] ?? 0);
+            skinBones.push(parsed.boneIndices[id * 4 + influence] ?? 0);
+          }
         }
         mesh.indices.push(written[0] ?? 0, written[1] ?? 0, written[2] ?? 0);
       }
@@ -537,7 +568,20 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
     }
     writeBytes(options.outDir, url, encodeMesh(finished));
     filesWritten += 1;
-    models[url] = { url, materials, bounds: finished.bounds };
+    let animation: string | null = null;
+    const motion = clipFromM2(raw);
+    if (motion && skinWeights.length === (finished.positions.length / 3) * 4) {
+      const animUrl = url.replace(/\.dmsh$/, '.danim');
+      writeBytes(options.outDir, animUrl, encodeClip({
+        duration: motion.duration,
+        bones: motion.bones,
+        weights: Uint8Array.from(skinWeights),
+        indices: Uint8Array.from(skinBones),
+      }));
+      filesWritten += 1;
+      animation = animUrl;
+    }
+    models[url] = { url, materials, bounds: finished.bounds, animation };
     modelBounds.set(url, finished.bounds);
     return url;
   };
@@ -602,6 +646,7 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
       }> = [];
       const materials: MaterialDef[] = [];
       const materialUse = new Map<number, number>();
+      const writeSecondUv = group.uvs2 !== null || root.materials.some((material) => wmoBlendsSecondLayer(material.shader, material.texture2));
       const triCount = Math.floor(group.indices.length / 3);
       const batchOf = new Map<number, number>();
       if (group.batches.length > 0) {
@@ -658,6 +703,7 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
           const source = root.materials[materialId];
           slot = materials.length;
           materialUse.set(materialId, slot);
+          const second = wmoBlendsSecondLayer(source?.shader ?? 0, source?.texture2 ?? null);
           materials.push({
             texture: rememberTexture(source?.texture ?? null),
             twoSided: source?.twoSided ?? true,
@@ -666,25 +712,48 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
             color: [1, 1, 1],
             clampS: source?.clampS ?? false,
             clampT: source?.clampT ?? false,
+            texture2: second ? rememberTexture(source?.texture2 ?? null) : null,
+            shader: source?.shader ?? 0,
           });
         }
         const color = group.colors;
+        const sourceMaterial = root.materials[materialId];
+        const secondLayer = wmoBlendsSecondLayer(sourceMaterial?.shader ?? 0, sourceMaterial?.texture2 ?? null);
+        const alphaFor = (vertex: number): number => {
+          if (secondLayer) {
+            return group.blendWeights?.[vertex] ?? 0;
+          }
+          return color?.[vertex * 4 + 3] ?? 255;
+        };
+        const uv2For = (vertex: number): [number, number] | [undefined, undefined] => {
+          if (!writeSecondUv) {
+            return [undefined, undefined];
+          }
+          const set = group.uvs2 ?? group.uvs;
+          return [set[vertex * 2] ?? 0, set[vertex * 2 + 1] ?? 0];
+        };
+        const [ua2, va2] = uv2For(ia);
         const va = pushVertex(
           mesh, pa[0], pa[1], pa[2], na[0], na[1], na[2],
           group.uvs[ia * 2] ?? 0, group.uvs[ia * 2 + 1] ?? 0,
-          color?.[ia * 4] ?? 255, color?.[ia * 4 + 1] ?? 255, color?.[ia * 4 + 2] ?? 255, color?.[ia * 4 + 3] ?? 255,
+          color?.[ia * 4] ?? 255, color?.[ia * 4 + 1] ?? 255, color?.[ia * 4 + 2] ?? 255, alphaFor(ia),
+          ua2, va2,
         );
         const nb = transformNormal(matrix, group.normals[ib * 3] ?? 0, group.normals[ib * 3 + 1] ?? 0, group.normals[ib * 3 + 2] ?? 1);
         const nc = transformNormal(matrix, group.normals[ic * 3] ?? 0, group.normals[ic * 3 + 1] ?? 0, group.normals[ic * 3 + 2] ?? 1);
+        const [ub2, vb2] = uv2For(ib);
+        const [uc2, vc2] = uv2For(ic);
         const vb = pushVertex(
           mesh, pb[0], pb[1], pb[2], nb[0], nb[1], nb[2],
           group.uvs[ib * 2] ?? 0, group.uvs[ib * 2 + 1] ?? 0,
-          color?.[ib * 4] ?? 255, color?.[ib * 4 + 1] ?? 255, color?.[ib * 4 + 2] ?? 255, color?.[ib * 4 + 3] ?? 255,
+          color?.[ib * 4] ?? 255, color?.[ib * 4 + 1] ?? 255, color?.[ib * 4 + 2] ?? 255, alphaFor(ib),
+          ub2, vb2,
         );
         const vc = pushVertex(
           mesh, pc[0], pc[1], pc[2], nc[0], nc[1], nc[2],
           group.uvs[ic * 2] ?? 0, group.uvs[ic * 2 + 1] ?? 0,
-          color?.[ic * 4] ?? 255, color?.[ic * 4 + 1] ?? 255, color?.[ic * 4 + 2] ?? 255, color?.[ic * 4 + 3] ?? 255,
+          color?.[ic * 4] ?? 255, color?.[ic * 4 + 1] ?? 255, color?.[ic * 4 + 2] ?? 255, alphaFor(ic),
+          uc2, vc2,
         );
         const indexStart = mesh.indices.length;
         mesh.indices.push(va, vb, vc);
@@ -785,6 +854,7 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
       tileY: tile.tileY,
       mesh: tile.mesh,
       heightfield: tile.heightfield,
+      liquid: tile.liquid,
     })),
     wmos,
     models,

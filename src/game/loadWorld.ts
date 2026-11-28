@@ -2,6 +2,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   ClampToEdgeWrapping,
+  Color,
   DoubleSide,
   Group,
   InstancedMesh,
@@ -10,6 +11,7 @@ import {
   MeshBasicMaterial,
   MeshLambertMaterial,
   RepeatWrapping,
+  ShaderMaterial,
   SRGBColorSpace,
   Texture,
   TextureLoader,
@@ -19,6 +21,7 @@ import {
 } from 'three';
 import type { Manifest, MaterialDef, MeshRef } from '../manifest';
 import { decodeMesh } from '../meshFormat';
+import { attachClip, clipFromBytes, shareGeometrySlice, type DoodadAnimator } from './animateDoodads';
 import { CollisionWorld, loadCollisionFile } from './collision';
 
 export type LoadProgress = {
@@ -68,15 +71,65 @@ const colorValue = (color: [number, number, number]): number => {
   return (red << 16) | (green << 8) | blue;
 };
 
+const applySampling = (texture: Texture, def: MaterialDef): Texture => {
+  const sampled = texture.clone();
+  const sampling = textureSampling(def);
+  sampled.flipY = sampling.flipY;
+  sampled.wrapS = sampling.wrapS;
+  sampled.wrapT = sampling.wrapT;
+  return sampled;
+};
+
+const TWO_LAYER_VERTEX = `
+attribute vec2 uv2;
+attribute vec4 color;
+varying vec2 vUv;
+varying vec2 vUv2;
+varying vec4 vColor;
+void main() {
+  vUv = uv;
+  vUv2 = uv2;
+  vColor = color;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const TWO_LAYER_FRAGMENT = `
+uniform sampler2D map;
+uniform sampler2D map2;
+uniform vec3 tint;
+varying vec2 vUv;
+varying vec2 vUv2;
+varying vec4 vColor;
+void main() {
+  vec4 baseColor = texture2D(map, vUv);
+  vec4 layerColor = texture2D(map2, vUv2);
+  vec3 rgb = mix(baseColor.rgb, layerColor.rgb, vColor.a) * vColor.rgb * tint;
+  gl_FragColor = vec4(rgb, baseColor.a);
+}
+`;
+
 const createMaterial = async (def: MaterialDef, base: string): Promise<Material> => {
   const loaded = await loadTexture(def.texture ? `${base}${def.texture}` : null);
+  const loadedSecond = await loadTexture(def.texture2 ? `${base}${def.texture2}` : null);
   let map: Texture | null = null;
   if (loaded) {
-    map = loaded.clone();
-    const sampling = textureSampling(def);
-    map.flipY = sampling.flipY;
-    map.wrapS = sampling.wrapS;
-    map.wrapT = sampling.wrapT;
+    map = applySampling(loaded, def);
+  }
+  if (def.texture2 && map && loadedSecond) {
+    const map2 = applySampling(loadedSecond, def);
+    return new ShaderMaterial({
+      uniforms: {
+        map: { value: map },
+        map2: { value: map2 },
+        tint: { value: new Color(def.color[0], def.color[1], def.color[2]) },
+      },
+      vertexShader: TWO_LAYER_VERTEX,
+      fragmentShader: TWO_LAYER_FRAGMENT,
+      side: DoubleSide,
+      transparent: def.blend === 'blend' || def.blend === 'add',
+      depthWrite: def.blend === 'opaque' || def.blend === 'cutout',
+    });
   }
   const options = {
     map,
@@ -99,6 +152,9 @@ const geometryFromMesh = (bytes: ArrayBuffer): { geometry: BufferGeometry; mater
   geometry.setAttribute('position', new BufferAttribute(decoded.positions, 3));
   geometry.setAttribute('normal', new BufferAttribute(decoded.normals, 3));
   geometry.setAttribute('uv', new BufferAttribute(decoded.uvs, 2));
+  if (decoded.uvs2) {
+    geometry.setAttribute('uv2', new BufferAttribute(decoded.uvs2, 2));
+  }
   geometry.setAttribute('color', new BufferAttribute(decoded.colors, 4, true));
   geometry.setIndex(new BufferAttribute(decoded.indices, 1));
   for (const batch of decoded.batches) {
@@ -113,7 +169,7 @@ export const loadManifestWorld = async (
   scene: Scene,
   world: CollisionWorld,
   onProgress: (progress: LoadProgress) => void,
-): Promise<void> => {
+): Promise<DoodadAnimator[]> => {
   const base = '/data/';
   const jobs: Array<{ url: string; kind: 'collision' | 'height' | 'mesh'; mesh?: MeshRef; parent: Group }> = [];
   const root = new Group();
@@ -121,6 +177,9 @@ export const loadManifestWorld = async (
   for (const tile of manifest.tiles) {
     jobs.push({ url: tile.heightfield, kind: 'height', parent: root });
     jobs.push({ url: tile.mesh.url, kind: 'mesh', mesh: tile.mesh, parent: root });
+    if (tile.liquid) {
+      jobs.push({ url: tile.liquid.url, kind: 'mesh', mesh: tile.liquid, parent: root });
+    }
   }
   for (const wmo of manifest.wmos) {
     for (const group of wmo.groups) {
@@ -160,6 +219,7 @@ export const loadManifestWorld = async (
     }
     step(job.url);
   }
+  const animators: DoodadAnimator[] = [];
   const modelGeometry = new Map<string, { geometry: BufferGeometry; materials: Material[] }>();
   for (const [key, ref] of Object.entries(modelRefs)) {
     const response = await fetch(`${base}${ref.url}`);
@@ -173,6 +233,12 @@ export const loadManifestWorld = async (
       materials.push(await createMaterial(def, base));
     }
     modelGeometry.set(key, { geometry: built.geometry, materials });
+    if (ref.animation) {
+      const animResponse = await fetch(`${base}${ref.animation}`);
+      if (animResponse.ok) {
+        animators.push(attachClip(clipFromBytes(new Uint8Array(await animResponse.arrayBuffer())), built.geometry));
+      }
+    }
     step(key);
   }
   for (const wmo of manifest.wmos) {
@@ -198,7 +264,7 @@ export const loadManifestWorld = async (
           if (!group) {
             return;
           }
-          geometry = sliceGeometry(model.geometry, group.start, group.count);
+          geometry = shareGeometrySlice(model.geometry, group.start, group.count);
         } else if (materialIndex !== 0) {
           return;
         } else {
@@ -220,16 +286,5 @@ export const loadManifestWorld = async (
     }
     step(wmo.name);
   }
-};
-
-const sliceGeometry = (source: BufferGeometry, indexStart: number, indexCount: number): BufferGeometry => {
-  const geometry = source.clone();
-  const index = source.getIndex();
-  if (!index) {
-    return geometry;
-  }
-  const next = index.array.slice(indexStart, indexStart + indexCount);
-  geometry.setIndex(new BufferAttribute(Uint32Array.from(next), 1));
-  geometry.clearGroups();
-  return geometry;
+  return animators;
 };

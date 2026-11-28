@@ -1,4 +1,5 @@
 import { Reader, chunkByMagic, readChunks } from '../binary';
+import { parseMh2o, type LiquidChunk } from '../liquid';
 
 export type Vec3 = [number, number, number];
 
@@ -54,6 +55,7 @@ export type AdtTile = {
   doodads: PlacedModel[];
   wmoPlacements: PlacedWmo[];
   chunks: MapChunk[];
+  liquids: LiquidChunk[];
 };
 
 const stringBlock = (data: Uint8Array): string[] => {
@@ -226,7 +228,16 @@ export const parseAdt = (data: Uint8Array): AdtTile => {
       alpha: mcal?.data ?? new Uint8Array(),
     });
   }
-  return { textures, models: modelNames, wmos: wmoNames, doodads, wmoPlacements, chunks: mapChunks };
+  const mh2o = chunkByMagic(chunks, 'MH2O');
+  return {
+    textures,
+    models: modelNames,
+    wmos: wmoNames,
+    doodads,
+    wmoPlacements,
+    chunks: mapChunks,
+    liquids: mh2o ? parseMh2o(mh2o.data) : [],
+  };
 };
 
 export type WdtInfo = {
