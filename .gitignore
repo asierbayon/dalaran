@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.DS_Store
+*.local
+.env
+.env.*
+
+# Extracted game data. Never commit a Wrath client or anything pulled out of one.
+public/data/
+data/
+client/
+
+# Archives and raw client formats, wherever they land.
+*.MPQ
+*.mpq
+*.wmo
+*.adt
+*.blp
+*.m2
+*.skin
+*.dbc
+*.wdt

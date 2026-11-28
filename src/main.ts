@@ -1,0 +1,175 @@
+import './style.css';
+import { BoxGeometry, Mesh, MeshLambertMaterial } from 'three';
+import { createAvatar } from './game/avatar';
+import { CollisionWorld, PLAYER_BODY, stepBody, type BodyState } from './game/collision';
+import { attachControls, createLookState, wishWorld } from './game/controls';
+import { COURTYARD_SPAWN, courtyardSolids, courtyardTriangles } from './game/courtyard';
+import { loadManifestWorld } from './game/loadWorld';
+import { createView, resizeView } from './game/scene';
+import type { Manifest } from './manifest';
+
+const canvas = document.querySelector<HTMLCanvasElement>('#view');
+const banner = document.querySelector<HTMLElement>('#banner');
+const hud = document.querySelector<HTMLElement>('#hud');
+const lookButton = document.querySelector<HTMLButtonElement>('#look-button');
+
+if (!canvas || !banner || !hud || !lookButton) {
+  throw new Error('Missing page structure');
+}
+
+const view = createView(canvas);
+const world = new CollisionWorld();
+const avatar = createAvatar();
+view.scene.add(avatar);
+
+const look = createLookState();
+attachControls(canvas, look, lookButton);
+
+const body: BodyState = { x: 0, y: 0, z: 2, vz: 0 };
+let running = true;
+
+const setBanner = (title: string, lines: string[]): void => {
+  banner.replaceChildren();
+  const heading = document.createElement('h1');
+  heading.className = 'text-lg font-semibold text-amber-200';
+  heading.textContent = title;
+  banner.append(heading);
+  for (const line of lines) {
+    const paragraph = document.createElement('p');
+    paragraph.className = 'mt-2 text-sm leading-relaxed text-slate-200';
+    paragraph.textContent = line;
+    banner.append(paragraph);
+  }
+};
+
+const setHud = (text: string): void => {
+  hud.textContent = text;
+};
+
+const addCourtyard = (): void => {
+  for (const solid of courtyardSolids()) {
+    const sizeX = solid.max[0] - solid.min[0];
+    const sizeY = solid.max[1] - solid.min[1];
+    const sizeZ = solid.max[2] - solid.min[2];
+    const mesh = new Mesh(
+      new BoxGeometry(sizeX, sizeY, sizeZ),
+      new MeshLambertMaterial({
+        color: ((solid.color[0] * 255) << 16) | ((solid.color[1] * 255) << 8) | (solid.color[2] * 255),
+      }),
+    );
+    mesh.position.set(
+      (solid.min[0] + solid.max[0]) / 2,
+      (solid.min[1] + solid.max[1]) / 2,
+      (solid.min[2] + solid.max[2]) / 2,
+    );
+    view.scene.add(mesh);
+  }
+  for (const triangle of courtyardTriangles()) {
+    world.addTriangle(
+      triangle.ax, triangle.ay, triangle.az,
+      triangle.bx, triangle.by, triangle.bz,
+      triangle.cx, triangle.cy, triangle.cz,
+      triangle.walkable,
+    );
+  }
+  body.x = COURTYARD_SPAWN.x;
+  body.y = COURTYARD_SPAWN.y;
+  body.z = COURTYARD_SPAWN.z;
+  look.yaw = COURTYARD_SPAWN.yaw;
+};
+
+const placeCamera = (): void => {
+  const lookX = body.x + Math.cos(look.yaw) * 0.4;
+  const lookY = body.y + Math.sin(look.yaw) * 0.4;
+  const lookZ = body.z + 1.45;
+  view.camera.up.set(0, 0, 1);
+  if (look.firstPerson) {
+    avatar.visible = false;
+    view.camera.position.set(body.x, body.y, body.z + 1.55);
+    const cosPitch = Math.cos(look.pitch);
+    view.camera.lookAt(
+      body.x + Math.cos(look.yaw) * cosPitch,
+      body.y + Math.sin(look.yaw) * cosPitch,
+      body.z + 1.55 + Math.sin(look.pitch),
+    );
+    return;
+  }
+  avatar.visible = true;
+  const cosPitch = Math.cos(look.pitch);
+  view.camera.position.set(
+    body.x - Math.cos(look.yaw) * cosPitch * look.distance,
+    body.y - Math.sin(look.yaw) * cosPitch * look.distance,
+    body.z + 1.5 + Math.sin(look.pitch) * look.distance,
+  );
+  view.camera.lookAt(lookX, lookY, lookZ);
+};
+
+const startLoop = (): void => {
+  let last = performance.now();
+  const frame = (now: number): void => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (running) {
+      const speed = look.sprint ? 12 : 7;
+      const wish = wishWorld(look, speed);
+      stepBody(world, body, wish.x, wish.y, dt, PLAYER_BODY);
+    }
+    avatar.position.set(body.x, body.y, body.z);
+    avatar.rotation.z = look.yaw;
+    placeCamera();
+    setHud(
+      `x ${body.x.toFixed(1)}   y ${body.y.toFixed(1)}   z ${body.z.toFixed(1)}    WASD move · mouse look · Shift run · F camera`,
+    );
+    view.renderer.render(view.scene, view.camera);
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+};
+
+const boot = async (): Promise<void> => {
+  window.addEventListener('resize', () => resizeView(view, canvas));
+  resizeView(view, canvas);
+  startLoop();
+  let manifest: Manifest | null = null;
+  try {
+    const response = await fetch('/data/manifest.json');
+    if (response.ok) {
+      manifest = (await response.json()) as Manifest;
+    }
+  } catch {
+    manifest = null;
+  }
+  if (!manifest || manifest.version !== 1) {
+    running = false;
+    addCourtyard();
+    running = true;
+    setBanner('Dalaran data was not found', [
+      'This is a procedural courtyard so the walk controls and collision can still be tried.',
+      'Point the extractor at your own Wrath of the Lich King 3.3.5a client, then refresh:',
+      'WOW_CLIENT_PATH="/path/to/wow" npm run extract',
+    ]);
+    return;
+  }
+  running = false;
+  setBanner('Loading Dalaran', ['Reading terrain, buildings and doodads…']);
+  try {
+    await loadManifestWorld(manifest, view.scene, world, (progress) => {
+      setBanner('Loading Dalaran', [`${progress.label}`, `${progress.loaded} / ${progress.total}`]);
+    });
+    body.x = manifest.spawn.x;
+    body.y = manifest.spawn.y;
+    body.z = manifest.spawn.z + 0.1;
+    look.yaw = manifest.spawn.yaw;
+    running = true;
+    setBanner('Dalaran', [
+      'Wrath of the Lich King 3.3.5a, Northrend. Click the button, then walk with WASD.',
+    ]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to load Dalaran';
+    addCourtyard();
+    running = true;
+    setBanner('Could not load Dalaran', [message, 'Showing the procedural courtyard instead.']);
+  }
+};
+
+void boot();

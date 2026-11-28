@@ -1,1 +1,106 @@
-# dalaran
+# Dalaran Walker
+
+Walk around Dalaran, the city from World of Warcraft: Wrath of the Lich King (3.3.5a), in a browser. WASD moves, the mouse looks, and a simple capsule stays on floors and slides along walls. There is no combat, no NPCs, and no server.
+
+The city itself is not in this repository. Blizzard owns those files. You point an extractor at a Wrath client you already have, and it writes only the Northrend tiles around Dalaran, the city WMO, the placed M2 doodads, and their textures into `public/data/`. That folder is gitignored.
+
+If the data is missing, the site opens a small procedural courtyard instead, so the controls and collision can still be tried.
+
+## Run it
+
+Node 22 or newer.
+
+```bash
+npm install
+npm run dev
+```
+
+Open the URL Vite prints (http://localhost:5173). Click **Click to look around**, then:
+
+| Input | Action |
+| --- | --- |
+| W A S D | Walk |
+| Mouse | Look (after the pointer is locked) |
+| Shift | Run |
+| F | Switch between third person and first person |
+| Wheel | Zoom the third-person camera |
+| Esc | Release the mouse |
+
+## Extract Dalaran from your client
+
+The client must be Wrath 3.3.5a (the MPQ era, with `Data/lichking.MPQ`). Newer World of Warcraft installs use CASC and will not work.
+
+```bash
+npm run extract -- --client "/path/to/World of Warcraft 3.3.5a"
+npm run dev
+```
+
+The same path can be passed as `WOW_CLIENT_PATH`. Output defaults to `public/data` and can be changed with `--out` or `WOW_DATA_OUT`.
+
+```bash
+WOW_CLIENT_PATH="/path/to/wow" npm run extract
+npm run extract -- --help
+```
+
+Useful options:
+
+- `--locale enUS` if auto-detection picks the wrong folder. Locale archives are only needed when a file lives there; Dalaran geometry is usually in `lichking.MPQ` and the patches.
+- `--tiles 19-23,28-32` is the default window. Dalaran sits on Northrend tile 21,30 (world coordinates around 5800, 600). Widen the window if the city WMO is not in those tiles.
+- `--texture-size 512` caps BLP textures when they are written as PNG.
+
+The extractor reads archives in client order (`common` through `patch-3`, then the locale patches) so a later patch wins. It keeps ADTs in the tile window, WMO placements whose path contains `dalaran` (including `World\wmo\Northrend\Dalaran\ND_Dalaran.wmo` and its groups), doodads inside that city's bounds, and the BLP textures those files reference.
+
+Nothing under `public/data/`, `data/`, or `client/` should be committed. Raw `.MPQ`, `.wmo`, `.adt`, `.m2`, `.blp`, and `.skin` files are gitignored as well.
+
+## What the browser loads
+
+Extracted files are a small custom package, not the original formats:
+
+- `manifest.json` — placements, materials, and a spawn point on the largest walkable floor
+- `.dmsh` — meshes (positions, normals, UVs, vertex colors)
+- `.dhgt` — terrain heightfields used for ground collision
+- `.dcol` — WMO triangle collision
+- `.png` — textures decoded from BLP
+
+The page streams those files over HTTP. WMO groups are batched by material. Repeated doodads share one instanced mesh.
+
+## Checks
+
+```bash
+npm test
+npm run build
+```
+
+Tests build synthetic MPQ, ADT, WMO, M2, SKIN, and BLP fixtures in memory. They do not need a game client. `npm run build` typechecks and produces the Vite bundle.
+
+## How this was verified
+
+Verified here:
+
+- MPQ v1 read/write against a generated archive (encrypted hash and block tables, zlib single-unit files) and the known StormLib table keys
+- BLP2 palette and DXT1 decoding
+- ADT chunk heights, texture layer, and MODF placement
+- WMO root materials and a group floor
+- M2 bind-pose triangles through a `.skin` vertex lookup
+- Placement matrix `T * Ry * Rz * Rx`
+- Character controller on the procedural courtyard: landing, a blocking pillar, a step up onto a platform, and a tall wall
+- The full extract pipeline, from a fake `Data/lichking.MPQ` to `manifest.json`, a world-space floor vertex, a PNG, and a spawn on that floor
+
+Not verified:
+
+- No Wrath 3.3.5a client was available in this environment, so none of this was checked against real Dalaran geometry, textures, or coordinates. Expect to correct placement, UV orientation, or which tiles to load once a real extract is on disk.
+- WMO doodad quaternions are used as stored (Z-up). That matches the public format notes and was not compared with the game.
+- Terrain uses the first texture layer only. Alpha blending, ground clutter, and liquids are not built.
+- M2 doodads are the bind pose. Skins, animations, and particles are not played. Creature and character models are not assembled.
+- MPQ compression other than zlib (PKWARE, Huffman, bzip2, binary `PTCH` patches) is rejected with an error for that file.
+- A capsule is the player. [`@roboto_/wotlk-viewer-core`](https://github.com/r-o-b-o-t-o/wotlk-viewer) can render a dressed character, but it wants a full client extract (DBCs, creature and item models). That is outside this city's extract.
+
+## Layout
+
+Parsers for MPQ, BLP, ADT, WMO, and M2 live in `src/parsers`. They are original TypeScript written from the public [wowdev](https://wowdev.wiki) layouts for 3.3.5a. [WebWowViewerCpp](https://github.com/Deamon87/WebWowViewerCpp) was not copied; that project is GPL. Noggit's placement order (`rotation_yzx`) is followed for ADT rotations.
+
+The walker is Vite, TypeScript, and Three.js. The world is Z-up, the same axes as the game: +X north, +Y west, +Z up.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Game assets stay yours and stay out of git.

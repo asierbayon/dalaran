@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dalaran Walker</title>
+  </head>
+  <body>
+    <div id="app" class="relative h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+      <canvas id="view" class="block h-full w-full" aria-label="Dalaran 3D view"></canvas>
+      <div
+        id="banner"
+        class="pointer-events-none absolute left-4 top-4 max-w-md rounded-lg border border-white/10 bg-slate-950/80 p-4 shadow-lg backdrop-blur"
+      ></div>
+      <div
+        id="hud"
+        class="pointer-events-none absolute bottom-4 left-4 rounded-md bg-slate-950/75 px-3 py-2 font-mono text-xs text-slate-200"
+      ></div>
+      <button
+        id="look-button"
+        type="button"
+        class="absolute bottom-4 right-4 rounded-md bg-violet-700 px-4 py-2 text-sm font-medium text-white shadow hover:bg-violet-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+        aria-label="Click to look around with the mouse"
+      >
+        Click to look around
+      </button>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

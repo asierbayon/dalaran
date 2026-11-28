@@ -1,0 +1,29 @@
+{
+  "name": "dalaran-walker",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Walk around Dalaran from a Wrath of the Lich King 3.3.5a client in the browser.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "extract": "tsx scripts/extract-dalaran.ts"
+  },
+  "dependencies": {
+    "pngjs": "^7.0.0",
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.17",
+    "@types/node": "^22.19.1",
+    "@types/pngjs": "^6.0.5",
+    "@types/three": "0.170.0",
+    "tailwindcss": "^4.1.17",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.1",
+    "vitest": "^2.1.9"
+  }
+}
