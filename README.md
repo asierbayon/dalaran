@@ -35,7 +35,7 @@ npm run extract -- --client "/path/to/World of Warcraft 3.3.5a"
 npm run dev
 ```
 
-The same path can be passed as `WOW_CLIENT_PATH`. Output defaults to `public/data` and can be changed with `--out` or `WOW_DATA_OUT`.
+The same path can be passed as `WOW_CLIENT_PATH`. Output defaults to `public/data` and can be changed with `--out` or `WOW_DATA_OUT`. The extract also copies an undressed human male (`Character\Human\Male\HumanMale.m2`, its skin and textures, and the DBC tables the character library needs) into `public/data/character/`. If those files are missing, the walker keeps the capsule.
 
 ```bash
 WOW_CLIENT_PATH="/path/to/wow" npm run extract
@@ -94,7 +94,7 @@ Not verified:
 - WMO doodad quaternions are used as stored (Z-up). That matches the public format notes and was not compared with the game.
 - The terrain blend, liquid quads, WMO stage mix, and doodad bone motion are checked on synthetic files, not on a real Northrend tile, so the city can still look wrong. Ground clutter is not built. Liquid is drawn, not swum. Env-map shaders (3 and 5) stay on the first texture. Spline bone tracks are read at the right stride and then linearly blended. Sequences stored only in `.anim` files stay in the bind pose.
 - MPQ zlib, PKWARE (including raw implode), and bzip2 are tested, including PKWARE wrapped around zlib. Huffman, ADPCM, sparse, and LZMA are refused by name. Binary `PTCH` patches are still refused.
-- A capsule is the player. [`@roboto_/wotlk-viewer-core`](https://github.com/r-o-b-o-t-o/wotlk-viewer) can render a dressed character, but it wants a full client extract (DBCs, creature and item models). That is outside this city's extract.
+- The player is a capsule until `public/data/character/` contains the human male model and the DBC tables `@roboto_/wotlk-viewer-core` (MIT) reads. The extractor copies those from your client and does not commit them. Appearance was not checked against a real client.
 
 ## Layout
 

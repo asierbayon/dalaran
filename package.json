@@ -12,6 +12,7 @@
     "extract": "tsx scripts/extract-dalaran.ts"
   },
   "dependencies": {
+    "@roboto_/wotlk-viewer-core": "^1.1.2",
     "bz2": "^1.0.1",
     "node-pkware": "^6.0.0",
     "pngjs": "^7.0.0",

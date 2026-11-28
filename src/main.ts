@@ -6,6 +6,8 @@ import { attachControls, createLookState, wishWorld } from './game/controls';
 import { COURTYARD_SPAWN, courtyardSolids, courtyardTriangles } from './game/courtyard';
 import type { DoodadAnimator } from './game/animateDoodads';
 import { loadManifestWorld } from './game/loadWorld';
+import { loadPlayerCharacter, mountPlayerCharacter } from './game/playerCharacter';
+import { AnimationId, type M2Instance } from '@roboto_/wotlk-viewer-core';
 import { createView, resizeView } from './game/scene';
 import type { Manifest } from './manifest';
 
@@ -28,6 +30,8 @@ attachControls(canvas, look, lookButton);
 
 const body: BodyState = { x: 0, y: 0, z: 2, vz: 0 };
 const animators: DoodadAnimator[] = [];
+let player: M2Instance | null = null;
+let playerAnim: 'stand' | 'walk' | 'run' = 'stand';
 let running = true;
 
 const setBanner = (title: string, lines: string[]): void => {
@@ -106,6 +110,16 @@ const placeCamera = (): void => {
   view.camera.lookAt(lookX, lookY, lookZ);
 };
 
+const playerAnimation = (mode: 'stand' | 'walk' | 'run'): number => {
+  if (mode === 'run') {
+    return AnimationId.Run;
+  }
+  if (mode === 'walk') {
+    return AnimationId.Walk;
+  }
+  return AnimationId.Stand;
+};
+
 const startLoop = (): void => {
   let last = performance.now();
   const frame = (now: number): void => {
@@ -117,6 +131,20 @@ const startLoop = (): void => {
       stepBody(world, body, wish.x, wish.y, dt, PLAYER_BODY);
       for (const animator of animators) {
         animator.advance(dt);
+      }
+      if (player) {
+        const moving = Math.hypot(wish.x, wish.y) > 0.01;
+        let next: 'stand' | 'walk' | 'run' = 'stand';
+        if (moving && look.sprint) {
+          next = 'run';
+        } else if (moving) {
+          next = 'walk';
+        }
+        if (next !== playerAnim) {
+          playerAnim = next;
+          void player.playAnimation(playerAnimation(next)).catch(() => undefined);
+        }
+        player.update(dt * 1000, view.camera);
       }
     }
     avatar.position.set(body.x, body.y, body.z);
@@ -134,6 +162,11 @@ const startLoop = (): void => {
 const boot = async (): Promise<void> => {
   window.addEventListener('resize', () => resizeView(view, canvas));
   resizeView(view, canvas);
+  const character = await loadPlayerCharacter();
+  if (character) {
+    mountPlayerCharacter(avatar, character);
+    player = character;
+  }
   startLoop();
   let manifest: Manifest | null = null;
   try {

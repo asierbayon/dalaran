@@ -20,6 +20,7 @@ import { decodeBlp, fitImage, type RgbaImage } from '../parsers/blp';
 import { parseM2, skinPathFor } from '../parsers/m2';
 import { MpqArchive, normalizeArchivePath, openMpqFile } from '../parsers/mpq';
 import { doodadsForSet, GROUP_ANTIPORTAL, GROUP_NO_DRAW, parseWmoGroup, parseWmoRoot, triangleCollides, wmoBlendsSecondLayer, wmoGroupPath } from '../parsers/wmo';
+import { extractCharacter } from '../extract/character';
 import { clipFromM2, encodeClip } from '../doodadAnim';
 import { encodeCollision } from '../game/collision';
 import { liquidColor, meshFromLiquids } from '../liquid';
@@ -861,6 +862,14 @@ export const extractDalaran = (options: ExtractOptions): ExtractResult => {
   };
   writeBytes(options.outDir, 'manifest.json', new TextEncoder().encode(JSON.stringify(manifest)));
   filesWritten += 1;
+  const characterWarnings = extractCharacter(
+    (archivePath) => chain.read(archivePath),
+    (relative, data) => {
+      writeBytes(options.outDir, relative, data);
+      filesWritten += 1;
+    },
+  );
+  warnings.push(...characterWarnings);
   chain.close();
   log(`Wrote ${filesWritten} files to ${options.outDir}`);
   for (const warning of warnings) {
