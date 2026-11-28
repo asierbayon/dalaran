@@ -2,7 +2,7 @@ import './style.css';
 import { BoxGeometry, Mesh, MeshLambertMaterial } from 'three';
 import { createAvatar } from './game/avatar';
 import { CollisionWorld, PLAYER_BODY, stepBody, type BodyState } from './game/collision';
-import { attachControls, createLookState, wishWorld } from './game/controls';
+import { attachControls, createLookState, wishWorldInto } from './game/controls';
 import { COURTYARD_SPAWN, courtyardSolids, courtyardTriangles } from './game/courtyard';
 import type { DoodadAnimator } from './game/animateDoodads';
 import { loadManifestWorld } from './game/loadWorld';
@@ -122,12 +122,16 @@ const playerAnimation = (mode: 'stand' | 'walk' | 'run'): number => {
 
 const startLoop = (): void => {
   let last = performance.now();
+  const wish = { x: 0, y: 0 };
+  let hudX = Number.NaN;
+  let hudY = Number.NaN;
+  let hudZ = Number.NaN;
   const frame = (now: number): void => {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     if (running) {
       const speed = look.sprint ? 12 : 7;
-      const wish = wishWorld(look, speed);
+      wishWorldInto(look, speed, wish);
       stepBody(world, body, wish.x, wish.y, dt, PLAYER_BODY);
       for (const animator of animators) {
         animator.advance(dt);
@@ -150,9 +154,17 @@ const startLoop = (): void => {
     avatar.position.set(body.x, body.y, body.z);
     avatar.rotation.z = look.yaw;
     placeCamera();
-    setHud(
-      `x ${body.x.toFixed(1)}   y ${body.y.toFixed(1)}   z ${body.z.toFixed(1)}    WASD move · mouse look · Shift run · F camera`,
-    );
+    const shownX = Math.round(body.x * 10);
+    const shownY = Math.round(body.y * 10);
+    const shownZ = Math.round(body.z * 10);
+    if (shownX !== hudX || shownY !== hudY || shownZ !== hudZ) {
+      hudX = shownX;
+      hudY = shownY;
+      hudZ = shownZ;
+      setHud(
+        `x ${(shownX / 10).toFixed(1)}   y ${(shownY / 10).toFixed(1)}   z ${(shownZ / 10).toFixed(1)}    WASD move · mouse look · Shift run · F camera`,
+      );
+    }
     view.renderer.render(view.scene, view.camera);
     requestAnimationFrame(frame);
   };

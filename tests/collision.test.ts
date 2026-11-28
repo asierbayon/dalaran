@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CollisionWorld, PLAYER_BODY, stepBody, type BodyState } from '../src/game/collision';
+import { createLookState, wishWorldInto } from '../src/game/controls';
 import { courtyardTriangles } from '../src/game/courtyard';
 
 const worldFromCourtyard = (): CollisionWorld => {
@@ -58,5 +59,15 @@ describe('walking collision', () => {
     }
     expect(state.y).toBeLessThan(15);
     expect(state.y).toBeGreaterThan(12);
+  });
+
+  it('writes the wish into the vector it was given', () => {
+    const look = createLookState();
+    look.forward = 1;
+    const wish = { x: 4, y: 4 };
+    const result = wishWorldInto(look, 10, wish);
+    expect(result).toBe(wish);
+    expect(wish.x).toBeCloseTo(10);
+    expect(wish.y).toBeCloseTo(0);
   });
 });

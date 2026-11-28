@@ -267,8 +267,6 @@ export const loadManifestWorld = async (
           geometry = shareGeometrySlice(model.geometry, group.start, group.count);
         } else if (materialIndex !== 0) {
           return;
-        } else {
-          geometry = model.geometry.clone();
         }
         const instanced = new InstancedMesh(geometry, material, indices.length);
         indices.forEach((doodadIndex, instanceIndex) => {
@@ -280,7 +278,7 @@ export const loadManifestWorld = async (
           instanced.setMatrixAt(instanceIndex, matrix);
         });
         instanced.instanceMatrix.needsUpdate = true;
-        instanced.frustumCulled = false;
+        instanced.computeBoundingSphere();
         root.add(instanced);
       });
     }

@@ -102,6 +102,8 @@ Parsers for MPQ, BLP, ADT, WMO, and M2 live in `src/parsers`. They are original 
 
 The walker is Vite, TypeScript, and Three.js. The world is Z-up, the same axes as the game: +X north, +Y west, +Z up.
 
+Terrain is one draw per tile, because the texture layers are baked into a single atlas. Doodads that repeat share one instanced mesh, and that mesh is frustum-culled from the bounds of its instances. The walk loop reuses its movement vector and rewrites the coordinate readout only when the displayed position changes.
+
 ## License
 
 MIT. See [LICENSE](LICENSE). Game assets stay yours and stay out of git.

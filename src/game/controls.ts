@@ -111,17 +111,26 @@ export const attachControls = (canvas: HTMLCanvasElement, look: LookState, lookB
   };
 };
 
-export const wishWorld = (look: LookState, speed: number): { x: number; y: number } => {
+export const wishWorldInto = (
+  look: LookState,
+  speed: number,
+  out: { x: number; y: number },
+): { x: number; y: number } => {
   const length = Math.hypot(look.forward, look.right);
   if (length === 0) {
-    return { x: 0, y: 0 };
+    out.x = 0;
+    out.y = 0;
+    return out;
   }
   const forward = look.forward / length;
   const right = look.right / length;
   const sin = Math.sin(look.yaw);
   const cos = Math.cos(look.yaw);
-  return {
-    x: (cos * forward + sin * right) * speed,
-    y: (sin * forward - cos * right) * speed,
-  };
+  out.x = (cos * forward + sin * right) * speed;
+  out.y = (sin * forward - cos * right) * speed;
+  return out;
+};
+
+export const wishWorld = (look: LookState, speed: number): { x: number; y: number } => {
+  return wishWorldInto(look, speed, { x: 0, y: 0 });
 };
